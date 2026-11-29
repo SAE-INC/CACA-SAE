@@ -249,7 +249,7 @@ const { user, profile, isAdmin, loading, refreshClaims } = useAuth();
 ### `usernames/{username}` (Owner: Student B)
 * `uid`: `string`. Written once, in the same transaction as `users/{uid}`; never updated or deleted.
 
-### `offers/{id}` (Owner: Student B, proposed)
+### `offers/{id}` (Owner: Student B)
 * `listingId`, `sellerId`, `buyerId`: `string`
 * `listingTitle`, `sellerName`, `buyerName`: `string` (copied for list screens)
 * `kind`: `"price" | "swap"`
@@ -258,10 +258,27 @@ const { user, profile, isAdmin, loading, refreshClaims } = useAuth();
 * `status`: `"pending" | "accepted" | "rejected"` · `rejectReason`: `string | null`
 * `createdAt`: `Timestamp`
 
-### `reservations/{id}` (Owner: Student B, proposed; browser can only read its own)
+### `reservations/{id}` (Owner: Student B; browser can only read, buyer and seller)
 * `listingId`, `listingTitle`, `sellerId`, `sellerName`, `buyerId`: `string`
 * `status`: `"active" | "completed" | "expired" | "cancelled"`
-* `expiresAt`, `createdAt`: `Timestamp`
+* `expiresAt`, `createdAt`: `Timestamp` · `endedAt`: `Timestamp` once it ends
+* While reserved, the listing has `status: "reserved"`, `reservedBy`, `reservedUntil` and `reservationId` (written only by server code).
+* `reservationCounters/{uid}`: `{ active: number }`, the server-side "max 2" counter.
+
+
+### Notifications `notifications/{uid}/items/{id}` (Owner: Student B, proposed for Mon 30 Nov)
+Written only by server code; the owner reads them and may set `read: true`.
+* `type`: `"offer" | "offer_answered" | "outbid" | "auction_won" | "auction_sold" | "match"`
+* `title`: `string` (short, shown in the bell menu) · `body`: `string`
+* `link`: `string` (app path, e.g. `/listings/abc`)
+* `read`: `boolean` · `createdAt`: `Timestamp`
+* The bell shows a live count of `read == false`, newest 20 first.
+
+### Sweeper entry points (Owner: Student B, used by Student A)
+One scheduled function (`functions/src/sweeper.js`, every 2 minutes) calls one handler per deadline. Each handler has the signature `(db, nowMs) => Promise<number>` (how many items it changed), uses `.limit(100)` with its own index, and re-reads every item inside its own transaction so running twice is harmless.
+* `expireDueReservations(db, nowMs)`: Student B, done (Sprint 3)
+* `closeDueAuctions(db, nowMs)`: Student B, Sprint 4
+* `clearExpiredBoosts(db, nowMs)`: Student A, Sprint 4. Export it from `functions/src/marketplace/` and add one line to `runSweep()`.
 
 ---
 
@@ -285,15 +302,38 @@ npm run dev                  # Opens http://localhost:5173
 Sign-up, login and profile documents need the Auth and Firestore emulators (or the real project).
 ```bash
 echo "VITE_USE_EMULATORS=true" >> .env.local   # leave VITE_FIREBASE_PROJECT_ID empty → "demo-caca"
-npm run emulators            # Auth :9099, Firestore :8080, Emulator UI :4000
+npm --prefix functions install   # once, and after pulling changes to functions/
+npm run emulators            # Auth :9099, Firestore :8080, Functions :5001, Emulator UI :4000
 npm run dev                  # second terminal
 ```
 If you fill `VITE_FIREBASE_PROJECT_ID` with the real project ID, start the emulators with `--project <that id>` instead, so the browser and emulators agree.
+
+### Testing on the live Firebase project
+The team tests on the real project and the live site (no important data yet). One-time setup per laptop: `firebase login`, then `firebase use --add` and pick the project (this writes `.firebaserc`; commit it once).
+
+Deploy in this order, after the PR is merged into `main`:
+```bash
+npm run deploy:rules        # 1. security rules + indexes (indexes take a few minutes to build)
+npm --prefix functions install
+npm run deploy:b            # 2. Student B's functions only; asks once for APP_URL (the site's URL)
+                            # 3. redeploy the site with the new frontend, as you normally do
+```
+* Wait until every index shows **Enabled** (Firebase console → Firestore → Indexes) before testing, or the live lists show an error.
+* **Rules:** `deploy:rules` replaces whatever rules are in the console with `firestore.rules` from the repo. If someone edited rules in the console, copy those edits into the file first.
+* **Functions:** deploy with `npm run deploy:b`, not a bare `firebase deploy --only functions`. A bare deploy offers to **delete** any function that isn't in your local `functions/` folder, such as a teammate's. Answer **No** if the CLI ever asks to delete functions or indexes you don't recognise.
+* Logs: `firebase functions:log` or console → Functions → Logs. Queued emails appear as documents in the `mail` collection (sent once Student C's mail sender is deployed).
+* Functions need the Blaze plan. Every function is capped at 10 instances (`functions/src/lib/options.js`).
 
 ### Security rules tests
 ```bash
 npm run test:rules           # starts the Firestore emulator, runs tests/rules/*.test.js
 ```
+
+### Cloud Functions tests
+```bash
+npm --prefix functions test  # transaction logic for offers and reservations, no emulator needed
+```
+`functions/src/shared/trading.js` must stay an exact copy of `src/lib/trading.js` (a test checks this). After changing the rules, run `cp src/lib/trading.js functions/src/shared/trading.js`.
 
 ### Pre-PR Checks (Must pass before merging to `main`)
 ```bash

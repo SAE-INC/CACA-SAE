@@ -83,6 +83,10 @@ describe("offers (UC-B1, UC-B2)", () => {
     expect(offer({ listing: { ...listing, status: "sold" } })).toBe("listing-unavailable");
   });
   test("no offers while someone else holds a reservation", () => expect(offer({ reservedByOther: true })).toBe("listing-reserved"));
+  test("the student holding the reservation can still make an offer", () => {
+    expect(offer({ listing: { ...listing, status: "reserved", reservedBy: "buyer" } })).toBeNull();
+    expect(offer({ listing: { ...listing, status: "reserved", reservedBy: "someone" } })).toBe("listing-reserved");
+  });
   test("price must be a positive whole number; swaps need a listing", () => {
     expect(offer({ amount: 0 })).toBe("invalid-amount");
     expect(offer({ amount: 12.5 })).toBe("invalid-amount");

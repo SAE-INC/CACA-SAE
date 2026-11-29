@@ -2,12 +2,12 @@ import { useState, useEffect } from "react";
 import { useNavigate } from "react-router";
 import { createListing } from "../../services/listings";
 import { CATEGORIES } from "../../mocks/data";
+import { useAuth } from "../../hooks/useAuth";
 
-// Temporary fallback until useAuth() is merged
-const TEMP_USER = { uid: "user_alex", displayName: "Alex Barbatu" };
 
 export default function NewListingPage() {
   const navigate = useNavigate();
+  const { user, profile } = useAuth(); // route is behind RequireAuth, so user is set
   const [type, setType] = useState("fixed");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -42,7 +42,7 @@ export default function NewListingPage() {
     try {
       const created = await createListing(
         { type, title, description, category, price, startPrice, minIncrement, durationHours },
-        TEMP_USER,
+        { uid: user.uid, displayName: profile?.displayName || user.displayName },
         files,
         (pct) => setProgress(pct)
       );

@@ -1,56 +1,83 @@
-// UC-B1 / UC-B2 offers — Student B. Sprint 1: fake data.
-// Sprint 3: makeOffer becomes a rules-guarded addDoc on offers/, the subscribe*
-// functions become onSnapshot queries (sent: buyerId == uid, received:
-// sellerId == uid, each with an index), and accept/reject become one callable
-// function that runs a transaction on the server.
-import { MOCK_OFFERS, demoDataFor } from "../mocks/trading";
-import { OFFER_STATUS, toMillis, tradeError, validateOffer, validateOfferAnswer } from "../lib/trading";
-import { markListingSold } from "./listings";
-import { completeReservationsForListing, getActiveReservationForListing } from "./reservations";
-import { createMockStore, fakeLatency } from "./mockStore";
+// UC-B1 / UC-B2 offers — Student B. Firestore + Cloud Functions (Sprint 3).
+// makeOffer is a browser write guarded by security rules; accepting and
+// rejecting go through the answerOffer function, which runs one transaction.
+import {
+  addDoc,
+  collection,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  where,
+} from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
+import { db, functions } from "../lib/firebase";
+import { OFFER_STATUS, tradeError, validateOffer } from "../lib/trading";
 
-const store = createMockStore(MOCK_OFFERS);
-const seeded = new Set();
+const OFFERS = "offers";
+const LIST_LIMIT = 50;
 
-function seed(uid, name) {
-  if (!uid || seeded.has(uid)) return;
-  seeded.add(uid);
-  store.update((items) => [...demoDataFor(uid, name).offers, ...items]);
+const toItems = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+/** Turns a callable error into a TradeError with a code the screens translate. */
+export function toTradeError(err) {
+  const code = err?.details?.code ?? (err?.code === "functions/unauthenticated" ? "unauthenticated" : null);
+  return code ? tradeError(code) : err;
 }
 
-const newestFirst = (a, b) => toMillis(b.createdAt) - toMillis(a.createdAt);
-
-function subscribeWhere(predicate, onData, onError) {
-  return store.subscribe(() => {
-    try {
-      onData(store.all().filter(predicate).sort(newestFirst));
-    } catch (err) {
+function listen(q, onData, onError) {
+  return onSnapshot(
+    q,
+    (snap) => onData(toItems(snap)),
+    (err) => {
+      console.error("[offers] listener stopped", err);
       onError?.(err);
     }
-  });
+  );
 }
 
-/** "My offers → Sent". */
-export function subscribeSentOffers(uid, onData, onError, { name } = {}) {
-  seed(uid, name);
-  return subscribeWhere((o) => o.buyerId === uid, onData, onError);
+/** "My offers → Sent", newest first. Needs index offers(buyerId, createdAt desc). */
+export function subscribeSentOffers(uid, onData, onError) {
+  return listen(
+    query(collection(db, OFFERS), where("buyerId", "==", uid), orderBy("createdAt", "desc"), limit(LIST_LIMIT)),
+    onData,
+    onError
+  );
 }
 
-/** "My offers → Received". */
-export function subscribeReceivedOffers(uid, onData, onError, { name } = {}) {
-  seed(uid, name);
-  return subscribeWhere((o) => o.sellerId === uid, onData, onError);
+/** "My offers → Received", newest first. Needs index offers(sellerId, createdAt desc). */
+export function subscribeReceivedOffers(uid, onData, onError) {
+  return listen(
+    query(collection(db, OFFERS), where("sellerId", "==", uid), orderBy("createdAt", "desc"), limit(LIST_LIMIT)),
+    onData,
+    onError
+  );
 }
 
 /** The buyer's offers on one listing, so the listing page can show "Offer pending". */
 export function subscribeMyOffersOnListing(listingId, uid, onData) {
-  return subscribeWhere((o) => o.listingId === listingId && o.buyerId === uid, onData);
+  return listen(
+    query(collection(db, OFFERS), where("listingId", "==", listingId), where("buyerId", "==", uid), limit(10)),
+    onData
+  );
 }
 
-/** UC-B1. swapListing is one of the buyer's own listings ({ id, title }). */
-export async function makeOffer({ listing, buyer, kind, amount, swapListing, message = "" }) {
-  await fakeLatency();
-  const reservation = getActiveReservationForListing(listing.id);
+/** The buyer's own active, non-auction listings, for the swap picker. */
+export function subscribeMySwapCandidates(uid, excludeListingId, onData) {
+  return listen(
+    query(collection(db, "listings"), where("sellerId", "==", uid), where("status", "==", "active"), limit(20)),
+    (items) => onData(items.filter((l) => l.type !== "auction" && l.id !== excludeListingId)),
+    () => onData([])
+  );
+}
+
+/**
+ * UC-B1. The rules re-check everything; the client check gives instant feedback.
+ * hasPendingOffer comes from the listing page's live list of my offers.
+ * swapListing is one of the buyer's own listings ({ id, title }).
+ */
+export async function makeOffer({ listing, buyer, kind, amount, swapListing, message = "", hasPendingOffer = false }) {
   const code = validateOffer({
     listing,
     buyerId: buyer.uid,
@@ -58,21 +85,18 @@ export async function makeOffer({ listing, buyer, kind, amount, swapListing, mes
     amount,
     swapListingId: swapListing?.id,
     message,
-    hasPendingOffer: store
-      .all()
-      .some((o) => o.listingId === listing.id && o.buyerId === buyer.uid && o.status === OFFER_STATUS.PENDING),
-    reservedByOther: Boolean(reservation && reservation.buyerId !== buyer.uid),
+    hasPendingOffer,
+    reservedByOther: listing.status === "reserved" && listing.reservedBy !== buyer.uid,
   });
   if (code) throw tradeError(code);
 
   const offer = {
-    id: `off_${Date.now()}`,
     listingId: listing.id,
     listingTitle: listing.title,
     sellerId: listing.sellerId,
     sellerName: listing.sellerName,
     buyerId: buyer.uid,
-    buyerName: buyer.name,
+    buyerName: (buyer.name || "Student").slice(0, 60),
     kind,
     amount: kind === "price" ? amount : null,
     swapListingId: kind === "swap" ? swapListing.id : null,
@@ -80,52 +104,34 @@ export async function makeOffer({ listing, buyer, kind, amount, swapListing, mes
     message: message.trim(),
     status: OFFER_STATUS.PENDING,
     rejectReason: null,
-    createdAt: new Date().toISOString(),
+    createdAt: serverTimestamp(),
   };
-  store.update((items) => [offer, ...items]);
-  // Sprint 3: an onCreate trigger queues "Someone sent you an offer" (key offer_<id>).
-  return offer;
+  try {
+    const ref = await addDoc(collection(db, OFFERS), offer);
+    return { id: ref.id, ...offer };
+  } catch (err) {
+    // The listing changed between loading the page and sending (sold, reserved, edited).
+    if (err.code === "permission-denied") throw tradeError("listing-unavailable");
+    throw err;
+  }
 }
 
-function findOffer(offerId) {
-  const offer = store.all().find((o) => o.id === offerId);
-  if (!offer) throw tradeError("listing-not-found");
-  return offer;
-}
+const answerOfferFn = httpsCallable(functions, "answerOffer");
 
-/**
- * UC-B2 accept: the offer is accepted, the listing becomes sold, every other
- * pending offer on it is rejected, and any reservation completes. On the server
- * this is one transaction, so a double-click accepts only once.
- */
-export async function acceptOffer(offerId, callerId) {
-  await fakeLatency();
-  const offer = findOffer(offerId);
-  const code = validateOfferAnswer({ offer, callerId });
-  if (code) throw tradeError(code);
-
-  store.update((items) =>
-    items.map((o) => {
-      if (o.id === offerId) return { ...o, status: OFFER_STATUS.ACCEPTED };
-      if (o.listingId === offer.listingId && o.status === OFFER_STATUS.PENDING)
-        return { ...o, status: OFFER_STATUS.REJECTED, rejectReason: "Another offer was accepted." };
-      return o;
-    })
-  );
-  markListingSold(offer.listingId);
-  completeReservationsForListing(offer.listingId);
-  // Sprint 3: queue "Your item sold" (seller) and "Offer accepted" (buyer).
+/** UC-B2 accept. One server transaction: offer accepted, listing sold, other offers rejected. */
+export async function acceptOffer(offerId) {
+  try {
+    await answerOfferFn({ offerId, decision: "accept" });
+  } catch (err) {
+    throw toTradeError(err);
+  }
 }
 
 /** UC-B2 reject, with an optional reason the buyer sees under "My offers". */
-export async function rejectOffer(offerId, callerId, reason = "") {
-  await fakeLatency();
-  const offer = findOffer(offerId);
-  const code = validateOfferAnswer({ offer, callerId });
-  if (code) throw tradeError(code);
-  store.update((items) =>
-    items.map((o) =>
-      o.id === offerId ? { ...o, status: OFFER_STATUS.REJECTED, rejectReason: reason.trim() || null } : o
-    )
-  );
+export async function rejectOffer(offerId, reason = "") {
+  try {
+    await answerOfferFn({ offerId, decision: "reject", reason });
+  } catch (err) {
+    throw toTradeError(err);
+  }
 }

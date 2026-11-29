@@ -29,23 +29,19 @@ function offerSummary(o) {
 }
 
 // Live list from a subscribe(uid, onData, onError) service function.
-function useLive(subscribe, uid, name) {
+function useLive(subscribe, uid) {
   const [state, setState] = useState({ data: null, error: null });
-  useEffect(
-    () => subscribe(uid, (data) => setState({ data, error: null }), (error) => setState({ data: null, error }), { name }),
-    [subscribe, uid, name]
-  );
+  useEffect(() => subscribe(uid, (data) => setState({ data, error: null }), (error) => setState({ data: null, error })), [subscribe, uid]);
   return state;
 }
 
 export default function MyOffersPage() {
-  const { user, profile } = useAuth();
-  const name = profile?.displayName || user.displayName || undefined;
+  const { user } = useAuth();
   const [tab, setTab] = useState("received");
 
-  const sent = useLive(subscribeSentOffers, user.uid, name);
-  const received = useLive(subscribeReceivedOffers, user.uid, name);
-  const reservations = useLive(subscribeMyReservations, user.uid, name);
+  const sent = useLive(subscribeSentOffers, user.uid);
+  const received = useLive(subscribeReceivedOffers, user.uid);
+  const reservations = useLive(subscribeMyReservations, user.uid);
 
   const pendingReceived = received.data?.filter((o) => o.status === OFFER_STATUS.PENDING).length ?? 0;
   const tabs = [
@@ -76,9 +72,9 @@ export default function MyOffersPage() {
         ))}
       </div>
 
-      {tab === "received" && <ReceivedList state={received} uid={user.uid} />}
+      {tab === "received" && <ReceivedList state={received} />}
       {tab === "sent" && <SentList state={sent} />}
-      {tab === "reservations" && <ReservationList state={reservations} uid={user.uid} />}
+      {tab === "reservations" && <ReservationList state={reservations} />}
     </div>
   );
 }
@@ -124,15 +120,15 @@ function SentList({ state }) {
   );
 }
 
-function ReceivedList({ state, uid }) {
+function ReceivedList({ state }) {
   return (
     <ListShell state={state} empty="No offers on your listings yet.">
-      {(items) => items.map((o) => <ReceivedOffer key={o.id} offer={o} uid={uid} />)}
+      {(items) => items.map((o) => <ReceivedOffer key={o.id} offer={o} />)}
     </ListShell>
   );
 }
 
-function ReceivedOffer({ offer, uid }) {
+function ReceivedOffer({ offer }) {
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -177,7 +173,7 @@ function ReceivedOffer({ offer, uid }) {
               maxLength={200}
               className="flex-1 min-w-48 px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
             />
-            <button type="button" disabled={busy} onClick={() => run(() => rejectOffer(offer.id, uid, reason))} className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-sm font-semibold disabled:opacity-50">
+            <button type="button" disabled={busy} onClick={() => run(() => rejectOffer(offer.id, reason))} className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-sm font-semibold disabled:opacity-50">
               {busy ? "Rejecting…" : "Reject offer"}
             </button>
             <button type="button" onClick={() => setRejecting(false)} className="px-3 py-1.5 rounded-lg text-sm text-slate-600 hover:bg-slate-100">
@@ -186,7 +182,7 @@ function ReceivedOffer({ offer, uid }) {
           </div>
         ) : (
           <div className="flex gap-2 pt-1">
-            <button type="button" disabled={busy} onClick={() => run(() => acceptOffer(offer.id, uid))} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50">
+            <button type="button" disabled={busy} onClick={() => run(() => acceptOffer(offer.id))} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50">
               {busy ? "Accepting…" : "Accept"}
             </button>
             <button type="button" disabled={busy} onClick={() => setRejecting(true)} className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50">
@@ -202,7 +198,7 @@ function ReceivedOffer({ offer, uid }) {
   );
 }
 
-function ReservationList({ state, uid }) {
+function ReservationList({ state }) {
   return (
     <>
       {state.data && (
@@ -211,27 +207,45 @@ function ReservationList({ state, uid }) {
         </p>
       )}
       <ListShell state={state} empty="You have no reservations.">
-        {(items) =>
-          items.map((r) => (
-            <Card key={r.id}>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <Link to={`/listings/${r.listingId}`} className="font-semibold text-slate-900 hover:underline">
-                  {r.listingTitle}
-                </Link>
-                <StatusBadge status={r.status} />
-              </div>
-              <p className="text-sm text-slate-700">
-                From {r.sellerName} · {r.status === "active" ? `held until ${when(r.expiresAt)}` : `reserved ${when(r.createdAt)}`}
-              </p>
-              {r.status === "active" && (
-                <button type="button" onClick={() => cancelReservation(r.id, uid)} className="text-sm font-medium text-slate-600 underline hover:text-slate-900">
-                  Cancel reservation
-                </button>
-              )}
-            </Card>
-          ))
-        }
+        {(items) => items.map((r) => <ReservationCard key={r.id} reservation={r} />)}
       </ListShell>
     </>
+  );
+}
+
+function ReservationCard({ reservation: r }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+
+  const cancel = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await cancelReservation(r.id);
+    } catch (err) {
+      setError(tradeErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Link to={`/listings/${r.listingId}`} className="font-semibold text-slate-900 hover:underline">
+          {r.listingTitle}
+        </Link>
+        <StatusBadge status={r.status} />
+      </div>
+      <p className="text-sm text-slate-700">
+        From {r.sellerName} · {r.status === "active" ? `held until ${when(r.expiresAt)}` : `reserved ${when(r.createdAt)}`}
+      </p>
+      {r.status === "active" && (
+        <button type="button" disabled={busy} onClick={cancel} className="text-sm font-medium text-slate-600 underline hover:text-slate-900 disabled:opacity-50">
+          {busy ? "Cancelling…" : "Cancel reservation"}
+        </button>
+      )}
+      {error && <p role="alert" className="text-sm text-rose-700">{error}</p>}
+    </Card>
   );
 }

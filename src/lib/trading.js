@@ -32,6 +32,8 @@ export const TRADE_ERRORS = {
   "not-reservable": "Only fixed-price listings can be reserved.",
   "already-reserved": "This listing is already reserved.",
   "reservation-limit": `You can hold at most ${MAX_ACTIVE_RESERVATIONS} reservations at a time.`,
+  "reservation-not-active": "This reservation has already ended.",
+  unauthenticated: "Sign in first.",
   "auction-closed": "This auction has closed.",
   "auction-ended": "Too late: the auction ended before your bid arrived.",
   "own-auction": "You can't bid on your own auction.",
@@ -63,8 +65,10 @@ export function validateOffer({ listing, buyerId, kind, amount, swapListingId, m
   if (!listing) return "listing-not-found";
   if (listing.sellerId === buyerId) return "own-listing";
   if (listing.type !== "fixed" && listing.type !== "swap") return "not-offerable";
-  if (listing.status !== "active") return "listing-unavailable";
-  if (reservedByOther) return "listing-reserved";
+  // While reserved, only the student holding the reservation can make offers.
+  const reservedByMe = listing.status === "reserved" && listing.reservedBy === buyerId;
+  if (reservedByOther || (listing.status === "reserved" && !reservedByMe)) return "listing-reserved";
+  if (listing.status !== "active" && !reservedByMe) return "listing-unavailable";
   if (hasPendingOffer) return "duplicate-offer";
   if (kind === "price" && !isPositiveInt(amount)) return "invalid-amount";
   if (kind === "swap" && !swapListingId) return "missing-swap";
@@ -78,6 +82,17 @@ export function validateOfferAnswer({ offer, callerId }) {
   if (offer.sellerId !== callerId) return "not-seller";
   if (offer.status !== OFFER_STATUS.PENDING) return "offer-not-pending";
   return null;
+}
+
+/**
+ * UC-B2 accept: the listing must still be for sale. A listing reserved by the
+ * same buyer who made the offer can still be sold to them.
+ */
+export function validateAcceptListing({ listing, offer }) {
+  if (!listing) return "listing-not-found";
+  if (listing.status === "active") return null;
+  if (listing.status === "reserved" && listing.reservedBy === offer.buyerId) return null;
+  return "listing-unavailable";
 }
 
 /** UC-B3. activeCount comes from the buyer's counter document on the server. */

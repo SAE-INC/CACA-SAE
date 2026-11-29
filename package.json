@@ -10,7 +10,9 @@
         "preview": "vite preview",
         "test": "vitest",
         "test:rules": "firebase emulators:exec --only firestore --project demo-caca-rules \"vitest run --config vitest.rules.config.js\"",
-        "emulators": "firebase emulators:start --only auth,firestore --project demo-caca"
+        "emulators": "firebase emulators:start --only auth,firestore,functions --project demo-caca",
+        "deploy:rules": "firebase deploy --only firestore:rules,firestore:indexes",
+        "deploy:b": "firebase deploy --only functions:onOfferCreated,functions:answerOffer,functions:reserveListing,functions:cancelReservation,functions:onListingWritten,functions:sweep"
     },
     "dependencies": {
         "@tailwindcss/vite": "^4.3.5",
