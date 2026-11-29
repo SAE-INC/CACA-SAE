@@ -1,11 +1,36 @@
-// Security rules tests for offers/, reservations/ and reservationCounters/ (Student B).
-// Run: npm run test:rules
+// Security rules tests for Student B (offers, offerLocks, reservations) — no
+// Cloud Functions, so these rules are the only protection. Run: npm run test:rules
 import { initializeTestEnvironment, assertFails, assertSucceeds } from "@firebase/rules-unit-testing";
 import { readFileSync } from "node:fs";
-import { collection, doc, getDoc, getDocs, query, setDoc, updateDoc, deleteDoc, where, serverTimestamp } from "firebase/firestore";
+import {
+  Timestamp,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from "firebase/firestore";
 import { afterAll, beforeAll, beforeEach, describe, test } from "vitest";
 
 let env;
+const HOUR = 3600e3;
+
+const listing = (over = {}) => ({
+  sellerId: "sam",
+  sellerName: "Sam",
+  type: "fixed",
+  title: "TI-84",
+  status: "active",
+  price: 220,
+  flagCount: 0,
+  ...over,
+});
 
 beforeAll(async () => {
   env = await initializeTestEnvironment({
@@ -15,21 +40,24 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await env.clearFirestore();
-  await env.withSecurityRulesDisabled(async (ctx) => {
-    const db = ctx.firestore();
-    await setDoc(doc(db, "listings/l1"), { sellerId: "sam", sellerName: "Sam", type: "fixed", title: "TI-84", status: "active", price: 220, flagCount: 0 });
-    await setDoc(doc(db, "listings/auction"), { sellerId: "sam", sellerName: "Sam", type: "auction", title: "Headphones", status: "active", price: 0, flagCount: 0 });
-    await setDoc(doc(db, "listings/sold"), { sellerId: "sam", sellerName: "Sam", type: "fixed", title: "Lamp", status: "sold", price: 40, flagCount: 0 });
-    await setDoc(doc(db, "listings/anaBook"), { sellerId: "ana", sellerName: "Ana", type: "swap", title: "Tanenbaum", status: "active", price: 85, flagCount: 0 });
-    await setDoc(doc(db, "listings/bobBook"), { sellerId: "bob", sellerName: "Bob", type: "fixed", title: "OS book", status: "active", price: 60, flagCount: 0 });
-    await setDoc(doc(db, "offers/existing"), { ...priceOffer(), createdAt: new Date() });
-    await setDoc(doc(db, "reservations/r1"), { listingId: "l1", buyerId: "ana", sellerId: "sam", status: "active" });
-    await setDoc(doc(db, "reservationCounters/ana"), { active: 1 });
+  await seed({
+    "listings/l1": listing(),
+    "listings/l2": listing({ title: "Lamp" }),
+    "listings/l3": listing({ title: "Chair" }),
+    "listings/auction": listing({ type: "auction", title: "Headphones" }),
+    "listings/sold": listing({ status: "sold", title: "Desk" }),
+    "listings/swapOnly": listing({ type: "swap", title: "Book swap" }),
+    "listings/anaBook": listing({ sellerId: "ana", sellerName: "Ana", type: "swap", title: "Tanenbaum" }),
+    "listings/bobBook": listing({ sellerId: "bob", sellerName: "Bob", title: "OS book" }),
   });
 });
 afterAll(() => env.cleanup());
 
 const db = (uid) => env.authenticatedContext(uid).firestore();
+const seed = (docs) =>
+  env.withSecurityRulesDisabled(async (ctx) => {
+    for (const [path, data] of Object.entries(docs)) await setDoc(doc(ctx.firestore(), path), data);
+  });
 
 function priceOffer(over = {}) {
   return {
@@ -50,85 +78,236 @@ function priceOffer(over = {}) {
     ...over,
   };
 }
-const swapOffer = (over = {}) =>
-  priceOffer({ kind: "swap", amount: null, swapListingId: "anaBook", swapListingTitle: "Tanenbaum", ...over });
-const create = (uid, data) => setDoc(doc(collection(db(uid), "offers")), data);
+const swapOffer = (over = {}) => priceOffer({ kind: "swap", amount: null, swapListingId: "anaBook", swapListingTitle: "Tanenbaum", ...over });
 
-describe("creating offers (UC-B1)", () => {
-  test("a buyer makes a price offer", () => assertSucceeds(create("ana", priceOffer())));
-  test("a buyer offers one of their own listings as a swap", () => assertSucceeds(create("ana", swapOffer())));
+/** What services/offers.js makeOffer() does: offer + lock in one batch. */
+function makeOffer(uid, data, offerId = `o_${uid}_${Math.random().toString(36).slice(2, 8)}`, lockOver = {}) {
+  const fs = db(uid);
+  const batch = writeBatch(fs);
+  batch.set(doc(fs, "offers", offerId), data);
+  batch.set(doc(fs, "offerLocks", `${data.listingId}_${uid}`), { offerId, buyerId: uid, sellerId: data.sellerId, ...lockOver });
+  return batch.commit();
+}
 
-  test("guests and impostors can't create offers", async () => {
-    await assertFails(setDoc(doc(collection(env.unauthenticatedContext().firestore(), "offers")), priceOffer()));
-    await assertFails(create("mallory", priceOffer()));
+/** A pending offer o1 from Ana (and o2 from Bob) on l1, created with rules off. */
+async function seedPendingOffers() {
+  const at = Timestamp.fromMillis(Date.now() - HOUR);
+  await seed({
+    "offers/o1": { ...priceOffer(), createdAt: at },
+    "offerLocks/l1_ana": { offerId: "o1", buyerId: "ana", sellerId: "sam" },
+    "offers/o2": { ...priceOffer({ buyerId: "bob", buyerName: "Bob", amount: 180 }), createdAt: at },
+    "offerLocks/l1_bob": { offerId: "o2", buyerId: "bob", sellerId: "sam" },
   });
-  test("no offers on your own listing", () => assertFails(create("sam", priceOffer({ buyerId: "sam", buyerName: "Sam" }))));
-  test("no offers on auctions or sold listings", async () => {
-    await assertFails(create("ana", priceOffer({ listingId: "auction", listingTitle: "Headphones" })));
-    await assertFails(create("ana", priceOffer({ listingId: "sold", listingTitle: "Lamp" })));
+}
+
+/** What acceptOffer() does, as one batch (the rules see the same writes). */
+function acceptO1(uid = "sam", { listingOver = {}, rejectO2 = true } = {}) {
+  const fs = db(uid);
+  const batch = writeBatch(fs);
+  batch.update(doc(fs, "offers/o1"), { status: "accepted", answeredAt: serverTimestamp() });
+  batch.update(doc(fs, "listings/l1"), {
+    status: "sold",
+    buyerId: "ana",
+    soldAt: serverTimestamp(),
+    soldViaOfferId: "o1",
+    reservedBy: null,
+    reservedAt: null,
+    ...listingOver,
   });
-  test("while reserved, only the reserving buyer can make offers", async () => {
-    await env.withSecurityRulesDisabled((ctx) =>
-      setDoc(doc(ctx.firestore(), "listings/l1"), { sellerId: "sam", sellerName: "Sam", type: "fixed", title: "TI-84", status: "reserved", reservedBy: "ana", price: 220, flagCount: 0 })
-    );
-    await assertSucceeds(create("ana", priceOffer()));
-    await assertFails(create("bob", priceOffer({ buyerId: "bob", buyerName: "Bob" })));
+  batch.delete(doc(fs, "offerLocks/l1_ana"));
+  if (rejectO2) {
+    batch.update(doc(fs, "offers/o2"), { status: "rejected", rejectReason: "Another offer was accepted.", answeredAt: serverTimestamp() });
+    batch.delete(doc(fs, "offerLocks/l1_bob"));
+  }
+  return batch.commit();
+}
+
+/** What reserveListing() does: mark the listing and fill a slot. */
+function reserve(uid, listingId, title, slotKey = "a") {
+  const fs = db(uid);
+  const batch = writeBatch(fs);
+  batch.update(doc(fs, "listings", listingId), { reservedBy: uid, reservedAt: serverTimestamp() });
+  batch.set(doc(fs, "reservationSlots", uid), { [slotKey]: { listingId, listingTitle: title, at: serverTimestamp() } }, { merge: true });
+  return batch.commit();
+}
+
+describe("making offers (UC-B1)", () => {
+  test("a buyer makes a price offer, or offers their own listing as a swap", async () => {
+    await assertSucceeds(makeOffer("ana", priceOffer()));
+    await assertSucceeds(makeOffer("ana", swapOffer({ listingId: "swapOnly", listingTitle: "Book swap" })));
+  });
+  test("guests and impostors can't", async () => {
+    const guest = env.unauthenticatedContext().firestore();
+    await assertFails(setDoc(doc(guest, "offers/x"), priceOffer()));
+    await assertFails(makeOffer("mallory", priceOffer()));
+  });
+  test("no offers on your own listing, auctions or sold listings", async () => {
+    await assertFails(makeOffer("sam", priceOffer({ buyerId: "sam", buyerName: "Sam" })));
+    await assertFails(makeOffer("ana", priceOffer({ listingId: "auction", listingTitle: "Headphones" })));
+    await assertFails(makeOffer("ana", priceOffer({ listingId: "sold", listingTitle: "Desk" })));
   });
   test("seller, title and seller name must match the listing", async () => {
-    await assertFails(create("ana", priceOffer({ sellerId: "bob" })));
-    await assertFails(create("ana", priceOffer({ listingTitle: "Something else" })));
-    await assertFails(create("ana", priceOffer({ sellerName: "Fake" })));
+    await assertFails(makeOffer("ana", priceOffer({ sellerId: "bob" })));
+    await assertFails(makeOffer("ana", priceOffer({ listingTitle: "Something else" })));
+    await assertFails(makeOffer("ana", priceOffer({ sellerName: "Fake" })));
   });
-  test("offers must start pending, with no reject reason", async () => {
-    await assertFails(create("ana", priceOffer({ status: "accepted" })));
-    await assertFails(create("ana", priceOffer({ rejectReason: "x" })));
+  test("must start pending; price a positive whole number; swap your own active listing", async () => {
+    await assertFails(makeOffer("ana", priceOffer({ status: "accepted" })));
+    await assertFails(makeOffer("ana", priceOffer({ amount: 0 })));
+    await assertFails(makeOffer("ana", priceOffer({ amount: 12.5 })));
+    await assertFails(makeOffer("ana", swapOffer({ swapListingId: "bobBook", swapListingTitle: "OS book" })));
   });
-  test("price must be a positive whole number", async () => {
-    await assertFails(create("ana", priceOffer({ amount: 0 })));
-    await assertFails(create("ana", priceOffer({ amount: 12.5 })));
-    await assertFails(create("ana", priceOffer({ amount: "200" })));
+  test("an offer without its lock is refused", async () => {
+    await assertFails(setDoc(doc(db("ana"), "offers/solo"), priceOffer()));
   });
-  test("you can only swap your own active listing", async () => {
-    await assertFails(create("ana", swapOffer({ swapListingId: "bobBook", swapListingTitle: "OS book" })));
-    await assertFails(create("ana", swapOffer({ swapListingTitle: "Wrong title" })));
+  test("one pending offer per listing: a second offer is refused", async () => {
+    await assertSucceeds(makeOffer("ana", priceOffer(), "first"));
+    await assertFails(makeOffer("ana", priceOffer({ amount: 210 }), "second"));
   });
-  test("extra fields and long messages are refused", async () => {
-    await assertFails(create("ana", priceOffer({ hacked: true })));
-    await assertFails(create("ana", priceOffer({ message: "x".repeat(501) })));
+  test("a lock must point at the buyer's own new offer", async () => {
+    await assertFails(makeOffer("ana", priceOffer(), "o9", { offerId: "someone-else" }));
+    await assertFails(setDoc(doc(db("ana"), "offerLocks/l2_ana"), { offerId: "nothing", buyerId: "ana", sellerId: "sam" }));
+  });
+  test("while reserved by someone else, nobody else can make offers; the holder can", async () => {
+    await seed({ "listings/l1": listing({ reservedBy: "ana", reservedAt: Timestamp.now() }) });
+    await assertSucceeds(makeOffer("ana", priceOffer()));
+    await assertFails(makeOffer("bob", priceOffer({ buyerId: "bob", buyerName: "Bob" })));
+  });
+  test("an expired reservation doesn't block offers", async () => {
+    await seed({ "listings/l1": listing({ reservedBy: "ana", reservedAt: Timestamp.fromMillis(Date.now() - 25 * HOUR) }) });
+    await assertSucceeds(makeOffer("bob", priceOffer({ buyerId: "bob", buyerName: "Bob" })));
   });
 });
 
-describe("reading and changing offers", () => {
-  test("buyer and seller read it, others don't", async () => {
-    await assertSucceeds(getDoc(doc(db("ana"), "offers/existing")));
-    await assertSucceeds(getDoc(doc(db("sam"), "offers/existing")));
-    await assertFails(getDoc(doc(db("bob"), "offers/existing")));
-  });
-  test("My offers queries are allowed when filtered by your uid", async () => {
+describe("reading offers", () => {
+  test("buyer and seller read it, others don't; list queries need your uid", async () => {
+    await seedPendingOffers();
+    await assertSucceeds(getDoc(doc(db("ana"), "offers/o1")));
+    await assertSucceeds(getDoc(doc(db("sam"), "offers/o1")));
+    await assertFails(getDoc(doc(db("bob"), "offers/o1")));
     await assertSucceeds(getDocs(query(collection(db("ana"), "offers"), where("buyerId", "==", "ana"))));
     await assertSucceeds(getDocs(query(collection(db("sam"), "offers"), where("sellerId", "==", "sam"))));
     await assertFails(getDocs(collection(db("ana"), "offers")));
   });
-  test("nobody accepts, rejects or deletes from the browser", async () => {
-    await assertFails(updateDoc(doc(db("sam"), "offers/existing"), { status: "accepted" }));
-    await assertFails(updateDoc(doc(db("ana"), "offers/existing"), { amount: 1 }));
-    await assertFails(deleteDoc(doc(db("ana"), "offers/existing")));
+});
+
+describe("accepting and rejecting (UC-B2)", () => {
+  test("the seller accepts: offer accepted, listing sold, others rejected, locks removed", async () => {
+    await seedPendingOffers();
+    await assertSucceeds(acceptO1());
+  });
+  test("only the seller can accept", async () => {
+    await seedPendingOffers();
+    await assertFails(acceptO1("ana"));
+    await assertFails(acceptO1("bob"));
+  });
+  test("accepting without selling the listing in the same write is refused", async () => {
+    await seedPendingOffers();
+    await assertFails(updateDoc(doc(db("sam"), "offers/o1"), { status: "accepted", answeredAt: serverTimestamp() }));
+  });
+  test("the listing must be sold to the offer's buyer", async () => {
+    await seedPendingOffers();
+    await assertFails(acceptO1("sam", { listingOver: { buyerId: "bob" } }));
+  });
+  test("a sold listing can't be sold again (double accept)", async () => {
+    await seedPendingOffers();
+    await assertSucceeds(acceptO1("sam", { rejectO2: false }));
+    const fs = db("sam");
+    const batch = writeBatch(fs);
+    batch.update(doc(fs, "offers/o2"), { status: "accepted", answeredAt: serverTimestamp() });
+    batch.update(doc(fs, "listings/l1"), { buyerId: "bob", soldViaOfferId: "o2", soldAt: serverTimestamp() });
+    await assertFails(batch.commit());
+  });
+  test("can't sell to someone else while another student holds the reservation", async () => {
+    await seedPendingOffers();
+    await seed({ "listings/l1": listing({ reservedBy: "bob", reservedAt: Timestamp.now() }) });
+    await assertFails(acceptO1());
+  });
+  test("can sell to the student who holds the reservation", async () => {
+    await seedPendingOffers();
+    await seed({ "listings/l1": listing({ reservedBy: "ana", reservedAt: Timestamp.now() }) });
+    await assertSucceeds(acceptO1());
+  });
+  test("the seller rejects with an optional reason and removes the lock", async () => {
+    await seedPendingOffers();
+    const fs = db("sam");
+    const batch = writeBatch(fs);
+    batch.update(doc(fs, "offers/o1"), { status: "rejected", rejectReason: "Promised to a friend", answeredAt: serverTimestamp() });
+    batch.delete(doc(fs, "offerLocks/l1_ana"));
+    await assertSucceeds(batch.commit());
+  });
+  test("buyers can't change their offer or answer it themselves", async () => {
+    await seedPendingOffers();
+    await assertFails(updateDoc(doc(db("ana"), "offers/o1"), { amount: 1 }));
+    await assertFails(updateDoc(doc(db("ana"), "offers/o1"), { status: "rejected", answeredAt: serverTimestamp() }));
+    await assertFails(deleteDoc(doc(db("ana"), "offers/o1")));
+  });
+  test("a lock can't be removed while its offer is still pending", async () => {
+    await seedPendingOffers();
+    await assertFails(deleteDoc(doc(db("ana"), "offerLocks/l1_ana")));
+    await assertFails(deleteDoc(doc(db("sam"), "offerLocks/l1_ana")));
   });
 });
 
 describe("reservations (UC-B3)", () => {
-  test("buyer and seller read a reservation, others don't", async () => {
-    await assertSucceeds(getDoc(doc(db("ana"), "reservations/r1")));
-    await assertSucceeds(getDoc(doc(db("sam"), "reservations/r1")));
-    await assertFails(getDoc(doc(db("bob"), "reservations/r1")));
+  test("a buyer reserves a free fixed-price listing by filling a slot", async () => {
+    await assertSucceeds(reserve("ana", "l1", "TI-84"));
   });
-  test("the browser can never write reservations or counters", async () => {
-    await assertFails(setDoc(doc(db("ana"), "reservations/r2"), { listingId: "l1", buyerId: "ana", sellerId: "sam", status: "active" }));
-    await assertFails(updateDoc(doc(db("ana"), "reservations/r1"), { status: "cancelled" }));
-    await assertFails(setDoc(doc(db("ana"), "reservationCounters/ana"), { active: 0 }));
+  test("reserving without filling a slot is refused", async () => {
+    await assertFails(updateDoc(doc(db("ana"), "listings/l1"), { reservedBy: "ana", reservedAt: serverTimestamp() }));
   });
-  test("you can read only your own counter", async () => {
-    await assertSucceeds(getDoc(doc(db("ana"), "reservationCounters/ana")));
-    await assertFails(getDoc(doc(db("bob"), "reservationCounters/ana")));
+  test("a third live reservation is refused", async () => {
+    await assertSucceeds(reserve("ana", "l1", "TI-84", "a"));
+    await assertSucceeds(reserve("ana", "l2", "Lamp", "b"));
+    await assertFails(reserve("ana", "l3", "Chair", "a"));
+    await assertFails(reserve("ana", "l3", "Chair", "b"));
+  });
+  test("a slot frees up when its reservation ends (24h passed)", async () => {
+    await seed({
+      "listings/l1": listing({ reservedBy: "ana", reservedAt: Timestamp.fromMillis(Date.now() - 25 * HOUR) }),
+      "reservationSlots/ana": { a: { listingId: "l1", listingTitle: "TI-84", at: Timestamp.fromMillis(Date.now() - 25 * HOUR) } },
+    });
+    await assertSucceeds(reserve("ana", "l2", "Lamp", "a"));
+  });
+  test("own listings, swaps, auctions, sold and already-reserved listings are refused", async () => {
+    await seed({ "listings/l2": listing({ title: "Lamp", reservedBy: "bob", reservedAt: Timestamp.now() }) });
+    await assertFails(reserve("sam", "l1", "TI-84"));
+    await assertFails(reserve("ana", "swapOnly", "Book swap"));
+    await assertFails(reserve("ana", "auction", "Headphones"));
+    await assertFails(reserve("ana", "sold", "Desk"));
+    await assertFails(reserve("ana", "l2", "Lamp"));
+  });
+  test("a buyer can't reserve on someone else's behalf or fake the time", async () => {
+    const fs = db("ana");
+    const batch = writeBatch(fs);
+    batch.update(doc(fs, "listings/l1"), { reservedBy: "bob", reservedAt: serverTimestamp() });
+    batch.set(doc(fs, "reservationSlots/ana"), { a: { listingId: "l1", listingTitle: "TI-84", at: serverTimestamp() } });
+    await assertFails(batch.commit());
+    await assertFails(
+      updateDoc(doc(db("ana"), "listings/l1"), { reservedBy: "ana", reservedAt: Timestamp.fromMillis(Date.now() + 99 * HOUR) })
+    );
+  });
+  test("the holder cancels; others can't", async () => {
+    await assertSucceeds(reserve("ana", "l1", "TI-84"));
+    await assertFails(updateDoc(doc(db("bob"), "listings/l1"), { reservedBy: null, reservedAt: null }));
+    const fs = db("ana");
+    const batch = writeBatch(fs);
+    batch.update(doc(fs, "listings/l1"), { reservedBy: null, reservedAt: null });
+    batch.set(doc(fs, "reservationSlots/ana"), { a: null }, { merge: true });
+    await assertSucceeds(batch.commit());
+  });
+  test("a slot can't be emptied while its reservation is still live", async () => {
+    await assertSucceeds(reserve("ana", "l1", "TI-84"));
+    await assertFails(setDoc(doc(db("ana"), "reservationSlots/ana"), { a: null }, { merge: true }));
+  });
+  test("slots are private and can't be written for someone else", async () => {
+    await assertSucceeds(reserve("ana", "l1", "TI-84"));
+    await assertSucceeds(getDoc(doc(db("ana"), "reservationSlots/ana")));
+    await assertFails(getDoc(doc(db("bob"), "reservationSlots/ana")));
+    await assertFails(setDoc(doc(db("bob"), "reservationSlots/ana"), { a: null }));
+  });
+  test("buyers can't change anything else on the listing", async () => {
+    await assertFails(updateDoc(doc(db("ana"), "listings/l1"), { price: 1 }));
+    await assertFails(updateDoc(doc(db("ana"), "listings/l1"), { status: "sold" }));
   });
 });

@@ -1,7 +1,7 @@
 // Pure business rules for offers, reservations and bids (Student B).
-// No Firebase imports: the browser uses these for instant feedback, and the
-// Cloud Functions in Sprint 3–4 reuse the same checks inside their transactions,
-// where they are the real authority.
+// No Firebase imports. The screens use these for instant feedback and the
+// services run them inside Firestore transactions; firestore.rules enforces the
+// same rules on the server, so a modified browser can't skip them.
 
 export const MAX_ACTIVE_RESERVATIONS = 2;
 export const RESERVATION_MS = 24 * 60 * 60 * 1000;
@@ -60,15 +60,29 @@ export function toMillis(value) {
 
 const isPositiveInt = (n) => Number.isInteger(n) && n > 0;
 
+/**
+ * Who holds a live reservation on a listing, or null. A reservation is
+ * { reservedBy, reservedAt } on the listing and simply ends 24 hours after
+ * reservedAt, so no background job is needed to expire it.
+ */
+export function reservationHolder(listing, nowMs = Date.now()) {
+  if (!listing?.reservedBy || !listing.reservedAt) return null;
+  return toMillis(listing.reservedAt) + RESERVATION_MS > nowMs ? listing.reservedBy : null;
+}
+
+export function reservationEndsAt(listing) {
+  return listing?.reservedAt ? toMillis(listing.reservedAt) + RESERVATION_MS : 0;
+}
+
 /** UC-B1. Returns an error code, or null when the offer is valid. */
-export function validateOffer({ listing, buyerId, kind, amount, swapListingId, message = "", hasPendingOffer, reservedByOther }) {
+export function validateOffer({ listing, buyerId, kind, amount, swapListingId, message = "", hasPendingOffer, reservedByOther, nowMs = Date.now() }) {
   if (!listing) return "listing-not-found";
   if (listing.sellerId === buyerId) return "own-listing";
   if (listing.type !== "fixed" && listing.type !== "swap") return "not-offerable";
+  if (listing.status !== "active") return "listing-unavailable";
   // While reserved, only the student holding the reservation can make offers.
-  const reservedByMe = listing.status === "reserved" && listing.reservedBy === buyerId;
-  if (reservedByOther || (listing.status === "reserved" && !reservedByMe)) return "listing-reserved";
-  if (listing.status !== "active" && !reservedByMe) return "listing-unavailable";
+  const holder = reservationHolder(listing, nowMs);
+  if (reservedByOther || (holder && holder !== buyerId)) return "listing-reserved";
   if (hasPendingOffer) return "duplicate-offer";
   if (kind === "price" && !isPositiveInt(amount)) return "invalid-amount";
   if (kind === "swap" && !swapListingId) return "missing-swap";
@@ -85,28 +99,26 @@ export function validateOfferAnswer({ offer, callerId }) {
 }
 
 /**
- * UC-B2 accept: the listing must still be for sale. A listing reserved by the
- * same buyer who made the offer can still be sold to them.
+ * UC-B2 accept: the listing must still be for sale, and not reserved by a
+ * different student than the one who made the offer.
  */
-export function validateAcceptListing({ listing, offer }) {
+export function validateAcceptListing({ listing, offer, nowMs = Date.now() }) {
   if (!listing) return "listing-not-found";
-  if (listing.status === "active") return null;
-  if (listing.status === "reserved" && listing.reservedBy === offer.buyerId) return null;
-  return "listing-unavailable";
-}
-
-/** UC-B3. activeCount comes from the buyer's counter document on the server. */
-export function validateReservation({ listing, buyerId, activeCount, listingHasActiveReservation }) {
-  if (!listing) return "listing-not-found";
-  if (listing.sellerId === buyerId) return "own-listing";
-  if (listing.type !== "fixed") return "not-reservable";
-  if (listing.status !== "active" || listingHasActiveReservation) return "already-reserved";
-  if (activeCount >= MAX_ACTIVE_RESERVATIONS) return "reservation-limit";
+  if (listing.status !== "active") return "listing-unavailable";
+  const holder = reservationHolder(listing, nowMs);
+  if (holder && holder !== offer.buyerId) return "listing-reserved";
   return null;
 }
 
-export function isReservationActive(reservation, nowMs = Date.now()) {
-  return reservation?.status === RESERVATION_STATUS.ACTIVE && toMillis(reservation.expiresAt) > nowMs;
+/** UC-B3. activeCount = the buyer's live reservations (at most 2). */
+export function validateReservation({ listing, buyerId, activeCount, nowMs = Date.now() }) {
+  if (!listing) return "listing-not-found";
+  if (listing.sellerId === buyerId) return "own-listing";
+  if (listing.type !== "fixed") return "not-reservable";
+  if (listing.status !== "active") return "listing-unavailable";
+  if (reservationHolder(listing, nowMs)) return "already-reserved";
+  if (activeCount >= MAX_ACTIVE_RESERVATIONS) return "reservation-limit";
+  return null;
 }
 
 /** The smallest bid that would be accepted right now. */

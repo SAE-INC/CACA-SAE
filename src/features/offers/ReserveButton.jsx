@@ -7,7 +7,7 @@ const formatUntil = (value) =>
   new Date(toMillis(value)).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
 
 // UC-B3: reserve a fixed-price listing for 24 hours (at most 2 at a time).
-// `reservation` is the listing's live reservation ({ id, buyerId, expiresAt }) or null.
+// `reservation` is the listing's live reservation ({ buyerId, expiresAt }) or null.
 export default function ReserveButton({ listing, reservation }) {
   const { user } = useAuth();
   const [activeCount, setActiveCount] = useState(0);
@@ -39,7 +39,7 @@ export default function ReserveButton({ listing, reservation }) {
         <p className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">
           Reserved for you until {formatUntil(reservation.expiresAt)}
         </p>
-        <button type="button" disabled={busy} onClick={() => run(() => cancelReservation(reservation.id))} className={`${base} border border-slate-300 text-slate-700 hover:bg-slate-50`}>
+        <button type="button" disabled={busy} onClick={() => run(() => cancelReservation(listing.id, user.uid))} className={`${base} border border-slate-300 text-slate-700 hover:bg-slate-50`}>
           {busy ? "Cancelling…" : "Cancel reservation"}
         </button>
       </div>
@@ -55,7 +55,7 @@ export default function ReserveButton({ listing, reservation }) {
       <button
         type="button"
         disabled={busy || atLimit}
-        onClick={() => run(() => reserveListing({ listing }))}
+        onClick={() => run(() => reserveListing({ listing, buyer: { uid: user.uid } }))}
         className={`${base} border border-slate-300 text-slate-800 hover:bg-slate-50`}
       >
         {busy ? "Reserving…" : atLimit ? `${activeCount} of ${MAX_ACTIVE_RESERVATIONS} reservations used` : "Reserve for 24h"}

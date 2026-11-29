@@ -129,6 +129,7 @@ function ReceivedList({ state }) {
 }
 
 function ReceivedOffer({ offer }) {
+  const { user } = useAuth();
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -173,7 +174,7 @@ function ReceivedOffer({ offer }) {
               maxLength={200}
               className="flex-1 min-w-48 px-3 py-1.5 rounded-lg border border-slate-300 text-sm"
             />
-            <button type="button" disabled={busy} onClick={() => run(() => rejectOffer(offer.id, reason))} className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-sm font-semibold disabled:opacity-50">
+            <button type="button" disabled={busy} onClick={() => run(() => rejectOffer(offer, user.uid, reason))} className="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-sm font-semibold disabled:opacity-50">
               {busy ? "Rejecting…" : "Reject offer"}
             </button>
             <button type="button" onClick={() => setRejecting(false)} className="px-3 py-1.5 rounded-lg text-sm text-slate-600 hover:bg-slate-100">
@@ -182,7 +183,7 @@ function ReceivedOffer({ offer }) {
           </div>
         ) : (
           <div className="flex gap-2 pt-1">
-            <button type="button" disabled={busy} onClick={() => run(() => acceptOffer(offer.id))} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50">
+            <button type="button" disabled={busy} onClick={() => run(() => acceptOffer(offer, user.uid))} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50">
               {busy ? "Accepting…" : "Accept"}
             </button>
             <button type="button" disabled={busy} onClick={() => setRejecting(true)} className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 text-sm font-semibold hover:bg-slate-50">
@@ -214,6 +215,7 @@ function ReservationList({ state }) {
 }
 
 function ReservationCard({ reservation: r }) {
+  const { user } = useAuth();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
@@ -221,7 +223,7 @@ function ReservationCard({ reservation: r }) {
     setBusy(true);
     setError(null);
     try {
-      await cancelReservation(r.id);
+      await cancelReservation(r.listingId, user.uid);
     } catch (err) {
       setError(tradeErrorMessage(err));
     } finally {
@@ -238,7 +240,7 @@ function ReservationCard({ reservation: r }) {
         <StatusBadge status={r.status} />
       </div>
       <p className="text-sm text-slate-700">
-        From {r.sellerName} · {r.status === "active" ? `held until ${when(r.expiresAt)}` : `reserved ${when(r.createdAt)}`}
+        {r.sellerName && `From ${r.sellerName} · `}{r.status === "active" ? `held until ${when(r.expiresAt)}` : `reserved ${when(r.createdAt)}`}
       </p>
       {r.status === "active" && (
         <button type="button" disabled={busy} onClick={cancel} className="text-sm font-medium text-slate-600 underline hover:text-slate-900 disabled:opacity-50">

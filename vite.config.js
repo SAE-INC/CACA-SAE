@@ -7,6 +7,6 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: "./src/setupTests.js",
-    exclude: ["**/node_modules/**", "tests/rules/**", "functions/**"],
+    exclude: ["**/node_modules/**", "tests/rules/**"],
   },
 });

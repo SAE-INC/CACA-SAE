@@ -1,30 +1,34 @@
-// UC-B1 / UC-B2 offers — Student B. Firestore + Cloud Functions (Sprint 3).
-// makeOffer is a browser write guarded by security rules; accepting and
-// rejecting go through the answerOffer function, which runs one transaction.
+// UC-B1 / UC-B2 offers — Student B. Runs entirely on Firestore (no Cloud
+// Functions, so it works on the free Spark plan). firestore.rules is the
+// authority: it re-checks every write below, whatever the browser sends.
 import {
-  addDoc,
   collection,
+  doc,
+  getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   where,
+  writeBatch,
 } from "firebase/firestore";
-import { httpsCallable } from "firebase/functions";
-import { db, functions } from "../lib/firebase";
-import { OFFER_STATUS, tradeError, validateOffer } from "../lib/trading";
+import { db } from "../lib/firebase";
+import { OFFER_STATUS, tradeError, validateAcceptListing, validateOffer, validateOfferAnswer } from "../lib/trading";
 
 const OFFERS = "offers";
 const LIST_LIMIT = 50;
 
-const toItems = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+/**
+ * offerLocks/{listingId}_{buyerId} exists while that buyer has a pending offer
+ * on that listing. Creating it together with the offer is how the rules enforce
+ * "one pending offer per listing"; the seller deletes it when answering.
+ */
+const lockRef = (listingId, buyerId) => doc(db, "offerLocks", `${listingId}_${buyerId}`);
 
-/** Turns a callable error into a TradeError with a code the screens translate. */
-export function toTradeError(err) {
-  const code = err?.details?.code ?? (err?.code === "functions/unauthenticated" ? "unauthenticated" : null);
-  return code ? tradeError(code) : err;
-}
+const toItems = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
 function listen(q, onData, onError) {
   return onSnapshot(
@@ -73,23 +77,15 @@ export function subscribeMySwapCandidates(uid, excludeListingId, onData) {
 }
 
 /**
- * UC-B1. The rules re-check everything; the client check gives instant feedback.
- * hasPendingOffer comes from the listing page's live list of my offers.
- * swapListing is one of the buyer's own listings ({ id, title }).
+ * UC-B1. Writes the offer and its lock in one batch. swapListing is one of the
+ * buyer's own listings ({ id, title }).
  */
 export async function makeOffer({ listing, buyer, kind, amount, swapListing, message = "", hasPendingOffer = false }) {
-  const code = validateOffer({
-    listing,
-    buyerId: buyer.uid,
-    kind,
-    amount,
-    swapListingId: swapListing?.id,
-    message,
-    hasPendingOffer,
-    reservedByOther: listing.status === "reserved" && listing.reservedBy !== buyer.uid,
-  });
+  const code = validateOffer({ listing, buyerId: buyer.uid, kind, amount, swapListingId: swapListing?.id, message, hasPendingOffer });
   if (code) throw tradeError(code);
 
+  const offerRef = doc(collection(db, OFFERS));
+  const lock = lockRef(listing.id, buyer.uid);
   const offer = {
     listingId: listing.id,
     listingTitle: listing.title,
@@ -106,32 +102,97 @@ export async function makeOffer({ listing, buyer, kind, amount, swapListing, mes
     rejectReason: null,
     createdAt: serverTimestamp(),
   };
+
+  const batch = writeBatch(db);
+  batch.set(offerRef, offer);
+  batch.set(lock, { offerId: offerRef.id, buyerId: buyer.uid, sellerId: listing.sellerId });
   try {
-    const ref = await addDoc(collection(db, OFFERS), offer);
-    return { id: ref.id, ...offer };
+    await batch.commit();
+    return { id: offerRef.id, ...offer };
   } catch (err) {
-    // The listing changed between loading the page and sending (sold, reserved, edited).
-    if (err.code === "permission-denied") throw tradeError("listing-unavailable");
-    throw err;
+    if (err.code !== "permission-denied") throw err;
+    // Refused by the rules: either a pending offer already exists (other tab),
+    // or the listing changed since the page loaded (sold, reserved, edited).
+    const existing = await getDoc(lock).catch(() => null);
+    throw tradeError(existing?.exists() ? "duplicate-offer" : "listing-unavailable");
   }
 }
 
-const answerOfferFn = httpsCallable(functions, "answerOffer");
+function mapRulesError(err) {
+  return err.code === "permission-denied" ? tradeError("listing-unavailable") : err;
+}
 
-/** UC-B2 accept. One server transaction: offer accepted, listing sold, other offers rejected. */
-export async function acceptOffer(offerId) {
+/**
+ * UC-B2 accept, as one transaction: the offer is accepted, the listing becomes
+ * sold to the buyer (so it vanishes from every feed), every other pending offer
+ * on the listing is rejected, and the locks are removed. If anything changed
+ * since it was read (a double-click, a new reservation), the transaction
+ * retries or fails, so the listing is never sold twice.
+ */
+export async function acceptOffer(offer, callerId) {
+  // Transactions in the browser can't run queries, so find the other pending
+  // offers first and re-read each one inside the transaction.
+  const othersSnap = await getDocs(
+    query(
+      collection(db, OFFERS),
+      where("sellerId", "==", callerId),
+      where("listingId", "==", offer.listingId),
+      where("status", "==", OFFER_STATUS.PENDING)
+    )
+  );
+  const otherRefs = othersSnap.docs.filter((d) => d.id !== offer.id).map((d) => d.ref);
+  const offerRef = doc(db, OFFERS, offer.id);
+  const listingRef = doc(db, "listings", offer.listingId);
+
   try {
-    await answerOfferFn({ offerId, decision: "accept" });
+    await runTransaction(db, async (tx) => {
+      const offerSnap = await tx.get(offerRef);
+      const listingSnap = await tx.get(listingRef);
+      const others = await Promise.all(otherRefs.map((r) => tx.get(r)));
+      if (!offerSnap.exists()) throw tradeError("listing-not-found");
+      const fresh = { id: offerSnap.id, ...offerSnap.data() };
+
+      const code =
+        validateOfferAnswer({ offer: fresh, callerId }) ||
+        validateAcceptListing({ listing: listingSnap.exists() ? listingSnap.data() : null, offer: fresh });
+      if (code) throw tradeError(code);
+
+      const now = serverTimestamp();
+      tx.update(offerRef, { status: OFFER_STATUS.ACCEPTED, answeredAt: now });
+      tx.update(listingRef, {
+        status: "sold",
+        buyerId: fresh.buyerId,
+        soldAt: now,
+        soldViaOfferId: fresh.id,
+        reservedBy: null,
+        reservedAt: null,
+      });
+      tx.delete(lockRef(fresh.listingId, fresh.buyerId));
+      for (const snap of others) {
+        if (!snap.exists() || snap.get("status") !== OFFER_STATUS.PENDING) continue;
+        tx.update(snap.ref, { status: OFFER_STATUS.REJECTED, rejectReason: "Another offer was accepted.", answeredAt: now });
+        tx.delete(lockRef(fresh.listingId, snap.get("buyerId")));
+      }
+    });
   } catch (err) {
-    throw toTradeError(err);
+    throw mapRulesError(err);
   }
 }
 
 /** UC-B2 reject, with an optional reason the buyer sees under "My offers". */
-export async function rejectOffer(offerId, reason = "") {
+export async function rejectOffer(offer, callerId, reason = "") {
+  const code = validateOfferAnswer({ offer, callerId });
+  if (code) throw tradeError(code);
+  const batch = writeBatch(db);
+  batch.update(doc(db, OFFERS, offer.id), {
+    status: OFFER_STATUS.REJECTED,
+    rejectReason: reason.trim().slice(0, 200) || null,
+    answeredAt: serverTimestamp(),
+  });
+  batch.delete(lockRef(offer.listingId, offer.buyerId));
   try {
-    await answerOfferFn({ offerId, decision: "reject", reason });
+    await batch.commit();
   } catch (err) {
-    throw toTradeError(err);
+    throw err.code === "permission-denied" ? tradeError("offer-not-pending") : err;
   }
 }

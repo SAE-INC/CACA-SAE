@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   applyAntiSniping,
-  isReservationActive,
+  reservationHolder,
   minNextBid,
   tokensNeeded,
   validateBid,
@@ -83,9 +83,10 @@ describe("offers (UC-B1, UC-B2)", () => {
     expect(offer({ listing: { ...listing, status: "sold" } })).toBe("listing-unavailable");
   });
   test("no offers while someone else holds a reservation", () => expect(offer({ reservedByOther: true })).toBe("listing-reserved"));
-  test("the student holding the reservation can still make an offer", () => {
-    expect(offer({ listing: { ...listing, status: "reserved", reservedBy: "buyer" } })).toBeNull();
-    expect(offer({ listing: { ...listing, status: "reserved", reservedBy: "someone" } })).toBe("listing-reserved");
+  test("the student holding the reservation can still make an offer, nobody else can", () => {
+    const reservedAt = new Date().toISOString();
+    expect(offer({ listing: { ...listing, reservedBy: "buyer", reservedAt } })).toBeNull();
+    expect(offer({ listing: { ...listing, reservedBy: "someone", reservedAt } })).toBe("listing-reserved");
   });
   test("price must be a positive whole number; swaps need a listing", () => {
     expect(offer({ amount: 0 })).toBe("invalid-amount");
@@ -102,21 +103,31 @@ describe("offers (UC-B1, UC-B2)", () => {
 });
 
 describe("reservations (UC-B3)", () => {
+  const NOW = Date.parse("2026-12-01T12:00:00Z");
+  const HOUR = 3600e3;
   const listing = { id: "l1", sellerId: "seller", type: "fixed", status: "active" };
-  const reserve = (over) => validateReservation({ listing, buyerId: "buyer", activeCount: 0, ...over });
+  const reserve = (over) => validateReservation({ listing, buyerId: "buyer", activeCount: 0, nowMs: NOW, ...over });
 
-  test("at most 2 active reservations", () => {
+  test("at most 2 live reservations", () => {
     expect(reserve({ activeCount: 1 })).toBeNull();
     expect(reserve({ activeCount: 2 })).toBe("reservation-limit");
   });
-  test("only fixed-price listings, not your own, not already reserved", () => {
+  test("only fixed-price listings that are for sale, not your own", () => {
     expect(reserve({ listing: { ...listing, type: "swap" } })).toBe("not-reservable");
     expect(reserve({ buyerId: "seller" })).toBe("own-listing");
-    expect(reserve({ listingHasActiveReservation: true })).toBe("already-reserved");
+    expect(reserve({ listing: { ...listing, status: "sold" } })).toBe("listing-unavailable");
   });
-  test("a reservation past expiresAt is no longer active", () => {
-    const r = { status: "active", expiresAt: "2026-12-01T12:00:00Z" };
-    expect(isReservationActive(r, Date.parse("2026-12-01T11:59:59Z"))).toBe(true);
-    expect(isReservationActive(r, Date.parse("2026-12-01T12:00:00Z"))).toBe(false);
+  test("a listing someone reserved less than 24 hours ago is taken", () => {
+    const held = { ...listing, reservedBy: "other", reservedAt: new Date(NOW - 23 * HOUR).toISOString() };
+    expect(reserve({ listing: held })).toBe("already-reserved");
+  });
+  test("a reservation ends by itself exactly 24 hours after reservedAt", () => {
+    const l = { ...listing, reservedBy: "other", reservedAt: new Date(NOW - 24 * HOUR).toISOString() };
+    expect(reservationHolder(l, NOW - 1)).toBe("other");
+    expect(reservationHolder(l, NOW)).toBeNull();
+    expect(reserve({ listing: l })).toBeNull();
+  });
+  test("a cancelled reservation (reservedBy null) holds nothing", () => {
+    expect(reservationHolder({ ...listing, reservedBy: null, reservedAt: null }, NOW)).toBeNull();
   });
 });
