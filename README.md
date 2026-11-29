@@ -154,7 +154,7 @@ stateDiagram-v2
 ```
 
 ### 4.4 Offer, Reservation & Auction State Machines (Student B)
-A transition is only legal from the expected state. Every server handler re-reads the state inside its transaction, so a double-click on Accept or two sweeper runs at once change nothing the second time.
+A transition is only legal from the expected state. The project runs on the free Spark plan (no Cloud Functions), so each change is a Firestore transaction in the browser and `firestore.rules` enforces every transition. A double-click on Accept re-reads the offer, sees it is no longer `pending`, and changes nothing.
 
 ```mermaid
 stateDiagram-v2
@@ -173,7 +173,7 @@ stateDiagram-v2
     [*] --> active : Buyer reserves (fixed price only, max 2 active, 24h)
     active --> completed : Seller completes the deal
     active --> cancelled : Buyer cancels
-    active --> expired : Sweeper, expiresAt passed
+    active --> expired : 24h after reservedAt (no job needed)
     completed --> [*]
     cancelled --> [*]
     expired --> [*]
@@ -258,13 +258,13 @@ const { user, profile, isAdmin, loading, refreshClaims } = useAuth();
 * `status`: `"pending" | "accepted" | "rejected"` · `rejectReason`: `string | null`
 * `createdAt`: `Timestamp`
 
-### `reservations/{id}` (Owner: Student B; browser can only read, buyer and seller)
-* `listingId`, `listingTitle`, `sellerId`, `sellerName`, `buyerId`: `string`
-* `status`: `"active" | "completed" | "expired" | "cancelled"`
-* `expiresAt`, `createdAt`: `Timestamp` · `endedAt`: `Timestamp` once it ends
-* While reserved, the listing has `status: "reserved"`, `reservedBy`, `reservedUntil` and `reservationId` (written only by server code).
-* `reservationCounters/{uid}`: `{ active: number }`, the server-side "max 2" counter.
-
+### Reservations (Owner: Student B)
+No separate collection. A reservation is two fields on the listing, and it ends by itself 24 hours later:
+* `listings/{id}.reservedBy`: `string | null` (uid) · `listings/{id}.reservedAt`: `Timestamp | null`
+* The listing keeps `status: "active"` while reserved, so it stays in the feed. Show a "Reserved" badge while `reservedAt` is less than 24h old (`reservationHolder()` in `src/lib/trading.js`).
+* `reservationSlots/{uid}`: `{ a, b }`, each `null` or `{ listingId, listingTitle, at }`. The rules allow a reservation only while filling a free slot, which is how "at most 2" is enforced without a server.
+* `offerLocks/{listingId}_{buyerId}`: `{ offerId, buyerId, sellerId }`, exists while that buyer has a pending offer on that listing ("one pending offer per listing").
+* Accepting an offer sets `status: "sold"`, `buyerId`, `soldAt` and `soldViaOfferId` on the listing.
 
 ### Notifications `notifications/{uid}/items/{id}` (Owner: Student B, proposed for Mon 30 Nov)
 Written only by server code; the owner reads them and may set `read: true`.
@@ -274,11 +274,8 @@ Written only by server code; the owner reads them and may set `read: true`.
 * `read`: `boolean` · `createdAt`: `Timestamp`
 * The bell shows a live count of `read == false`, newest 20 first.
 
-### Sweeper entry points (Owner: Student B, used by Student A)
-One scheduled function (`functions/src/sweeper.js`, every 2 minutes) calls one handler per deadline. Each handler has the signature `(db, nowMs) => Promise<number>` (how many items it changed), uses `.limit(100)` with its own index, and re-reads every item inside its own transaction so running twice is harmless.
-* `expireDueReservations(db, nowMs)`: Student B, done (Sprint 3)
-* `closeDueAuctions(db, nowMs)`: Student B, Sprint 4
-* `clearExpiredBoosts(db, nowMs)`: Student A, Sprint 4. Export it from `functions/src/marketplace/` and add one line to `runSweep()`.
+### Deadlines without a server
+The project stays on the free Spark plan, so there are no scheduled jobs. Anything with a deadline stores its start time and is judged by time when read: reservations end 24h after `reservedAt` (done), and auctions will end at `endsAt` (Sprint 4).
 
 ---
 
@@ -302,38 +299,26 @@ npm run dev                  # Opens http://localhost:5173
 Sign-up, login and profile documents need the Auth and Firestore emulators (or the real project).
 ```bash
 echo "VITE_USE_EMULATORS=true" >> .env.local   # leave VITE_FIREBASE_PROJECT_ID empty → "demo-caca"
-npm --prefix functions install   # once, and after pulling changes to functions/
-npm run emulators            # Auth :9099, Firestore :8080, Functions :5001, Emulator UI :4000
+npm run emulators            # Auth :9099, Firestore :8080, Emulator UI :4000
 npm run dev                  # second terminal
 ```
 If you fill `VITE_FIREBASE_PROJECT_ID` with the real project ID, start the emulators with `--project <that id>` instead, so the browser and emulators agree.
 
 ### Testing on the live Firebase project
-The team tests on the real project and the live site (no important data yet). One-time setup per laptop: `firebase login`, then `firebase use --add` and pick the project (this writes `.firebaserc`; commit it once).
+The team tests on the real project and the live site (no important data yet). Everything runs on the free Spark plan. One-time setup per laptop: `firebase login`, then `firebase use --add` and pick the project (this writes `.firebaserc`; commit it once).
 
-Deploy in this order, after the PR is merged into `main`:
+After a PR that changes `firestore.rules` or `firestore.indexes.json` is merged into `main`:
 ```bash
-npm run deploy:rules        # 1. security rules + indexes (indexes take a few minutes to build)
-npm --prefix functions install
-npm run deploy:b            # 2. Student B's functions only; asks once for APP_URL (the site's URL)
-                            # 3. redeploy the site with the new frontend, as you normally do
+npm run deploy:rules        # security rules + indexes (indexes take a few minutes to build)
 ```
+Then redeploy the site as you normally do.
 * Wait until every index shows **Enabled** (Firebase console → Firestore → Indexes) before testing, or the live lists show an error.
-* **Rules:** `deploy:rules` replaces whatever rules are in the console with `firestore.rules` from the repo. If someone edited rules in the console, copy those edits into the file first.
-* **Functions:** deploy with `npm run deploy:b`, not a bare `firebase deploy --only functions`. A bare deploy offers to **delete** any function that isn't in your local `functions/` folder, such as a teammate's. Answer **No** if the CLI ever asks to delete functions or indexes you don't recognise.
-* Logs: `firebase functions:log` or console → Functions → Logs. Queued emails appear as documents in the `mail` collection (sent once Student C's mail sender is deployed).
-* Functions need the Blaze plan. Every function is capped at 10 instances (`functions/src/lib/options.js`).
+* `deploy:rules` replaces whatever rules are in the console with `firestore.rules` from the repo. If someone edited rules in the console, copy those edits into the file first. Answer **No** if the CLI asks to delete indexes you don't recognise.
 
 ### Security rules tests
 ```bash
 npm run test:rules           # starts the Firestore emulator, runs tests/rules/*.test.js
 ```
-
-### Cloud Functions tests
-```bash
-npm --prefix functions test  # transaction logic for offers and reservations, no emulator needed
-```
-`functions/src/shared/trading.js` must stay an exact copy of `src/lib/trading.js` (a test checks this). After changing the rules, run `cp src/lib/trading.js functions/src/shared/trading.js`.
 
 ### Pre-PR Checks (Must pass before merging to `main`)
 ```bash

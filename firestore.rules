@@ -60,10 +60,18 @@ service cloud.firestore {
       allow update, delete: if false;
     }
    
-    // ── offers/{offerId} ─ UC-B1/B2 (Student B) ──
-    // The buyer creates a pending offer; accepting and rejecting happen only in
-    // the answerOffer function. Only the buyer and the seller can read it.
+    // ── Student B: offers, offer locks, reservations ──
+    // No Cloud Functions: these rules are the authority for UC-B1/B2/B3.
+
+    // A reservation is { reservedBy, reservedAt } on a listing and lasts 24 hours.
+    function heldBy(l) {
+      return l.get('reservedBy', null) != null && l.reservedAt + duration.value(24, 'h') > request.time
+        ? l.reservedBy : null;
+    }
+
+    // ── offers/{offerId} (UC-B1, UC-B2) ──
     function offerListing() { return get(doc('listings/' + request.resource.data.listingId)).data; }
+    function offerLock(listingId) { return doc('offerLocks/' + listingId + '_' + request.auth.uid); }
 
     function validPriceOffer(o) {
       return o.kind == 'price' && o.amount is int && o.amount > 0 && o.amount <= 1000000
@@ -79,6 +87,7 @@ service cloud.firestore {
     match /offers/{offerId} {
       allow read: if isUser(resource.data.buyerId) || isUser(resource.data.sellerId);
 
+      // UC-B1: the buyer creates a pending offer together with its lock.
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['listingId', 'listingTitle', 'sellerId', 'sellerName', 'buyerId',
              'buyerName', 'kind', 'amount', 'swapListingId', 'swapListingTitle', 'message', 'status', 'rejectReason', 'createdAt'])
@@ -90,29 +99,130 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.buyerName is string && request.resource.data.buyerName.size() <= 60
         && request.resource.data.message is string && request.resource.data.message.size() <= 500
-        // The listing must exist, be for sale (or reserved by this buyer), belong to the named seller,
-        // and not be the buyer's own.
-        && (offerListing().status == 'active'
-            || (offerListing().status == 'reserved' && offerListing().reservedBy == request.auth.uid))
+        // The listing is for sale, not reserved by someone else, and not the buyer's own.
+        && offerListing().status == 'active'
         && offerListing().type in ['fixed', 'swap']
+        && heldBy(offerListing()) in [null, request.auth.uid]
         && offerListing().sellerId == request.resource.data.sellerId
         && request.resource.data.sellerId != request.auth.uid
         && request.resource.data.listingTitle == offerListing().title
         && request.resource.data.sellerName == offerListing().sellerName
-        && (validPriceOffer(request.resource.data) || validSwapOffer(request.resource.data));
+        && (validPriceOffer(request.resource.data) || validSwapOffer(request.resource.data))
+        // One pending offer per listing: the lock must be new and point at this offer.
+        && !exists(offerLock(request.resource.data.listingId))
+        && getAfter(offerLock(request.resource.data.listingId)).data.offerId == offerId;
 
-      allow update, delete: if false;
+      // UC-B2: only the seller answers, only from pending. Accepting is only valid
+      // in the same transaction that sells the listing to this buyer via this offer.
+      allow update: if isUser(resource.data.sellerId)
+        && resource.data.status == 'pending'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'rejectReason', 'answeredAt'])
+        && request.resource.data.answeredAt == request.time
+        && ((request.resource.data.status == 'rejected'
+              && (request.resource.data.rejectReason == null
+                  || (request.resource.data.rejectReason is string && request.resource.data.rejectReason.size() <= 200)))
+            || (request.resource.data.status == 'accepted'
+              && request.resource.data.rejectReason == null
+              && getAfter(doc('listings/' + resource.data.listingId)).data.status == 'sold'
+              && getAfter(doc('listings/' + resource.data.listingId)).data.buyerId == resource.data.buyerId
+              && getAfter(doc('listings/' + resource.data.listingId)).data.soldViaOfferId == offerId));
+
+      allow delete: if false;
     }
 
-    // ── reservations/{id} and reservationCounters/{uid} ─ UC-B3 (Student B) ──
-    // Server-only writes (the "max 2" limit and the 24h timer live in functions).
-    match /reservations/{reservationId} {
-      allow read: if isUser(resource.data.buyerId) || isUser(resource.data.sellerId);
-      allow write: if false;
+    // ── offerLocks/{listingId_buyerId}: exists while a buyer has a pending offer ──
+    match /offerLocks/{lockId} {
+      allow get: if signedIn() && (resource == null || isUser(resource.data.buyerId) || isUser(resource.data.sellerId));
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['offerId', 'buyerId', 'sellerId'])
+        && isUser(request.resource.data.buyerId)
+        && getAfter(doc('offers/' + request.resource.data.offerId)).data.buyerId == request.auth.uid
+        && getAfter(doc('offers/' + request.resource.data.offerId)).data.sellerId == request.resource.data.sellerId
+        && lockId == getAfter(doc('offers/' + request.resource.data.offerId)).data.listingId + '_' + request.auth.uid;
+      // Removed by the seller when the offer is answered.
+      allow delete: if signedIn()
+        && (isUser(resource.data.sellerId) || isUser(resource.data.buyerId))
+        && getAfter(doc('offers/' + resource.data.offerId)).data.status != 'pending';
+      allow update: if false;
     }
-    match /reservationCounters/{uid} {
+
+    // ── reservationSlots/{uid} (UC-B3): two slots, so at most 2 live reservations ──
+    // A slot { listingId, listingTitle, at } is live while its listing is for
+    // sale and reserved by this user. A slot can only be (re)filled when it isn't
+    // live, and only emptied when its listing is no longer reserved by the user.
+    function slotLive(slot, uid) {
+      return slot != null
+        && get(doc('listings/' + slot.listingId)).data.status == 'active'
+        && heldBy(get(doc('listings/' + slot.listingId)).data) == uid;
+    }
+    function slotLiveAfter(slot, uid) {
+      return slot != null
+        && getAfter(doc('listings/' + slot.listingId)).data.status == 'active'
+        && heldBy(getAfter(doc('listings/' + slot.listingId)).data) == uid;
+    }
+    function slotChangeOk(key, uid) {
+      let before = resource == null ? null : resource.data.get(key, null);
+      let after = request.resource.data.get(key, null);
+      return after == before
+        || (after == null && !slotLiveAfter(before, uid))
+        || (after != null && !slotLive(before, uid)
+            && after.keys().hasOnly(['listingId', 'listingTitle', 'at'])
+            && after.listingId is string
+            && after.at == request.time
+            && getAfter(doc('listings/' + after.listingId)).data.reservedBy == uid
+            && getAfter(doc('listings/' + after.listingId)).data.reservedAt == request.time
+            && after.listingTitle == getAfter(doc('listings/' + after.listingId)).data.title);
+    }
+
+    match /reservationSlots/{uid} {
       allow read: if isUser(uid);
-      allow write: if false;
+      allow create, update: if isUser(uid)
+        && request.resource.data.keys().hasOnly(['a', 'b'])
+        && slotChangeOk('a', uid)
+        && slotChangeOk('b', uid)
+        && !(request.resource.data.get('a', null) != null && request.resource.data.get('b', null) != null
+             && request.resource.data.a.listingId == request.resource.data.b.listingId);
+      allow delete: if false;
+    }
+
+    // Extra ways a listing may change, used by the listings block below.
+    // UC-B2: the seller sells to the buyer of an offer accepted in the same transaction.
+    function sellerSellsViaOffer(listingId) {
+      let offer = getAfter(doc('offers/' + request.resource.data.soldViaOfferId)).data;
+      return isUser(resource.data.sellerId)
+        && resource.data.status == 'active'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'buyerId', 'soldAt', 'soldViaOfferId', 'reservedBy', 'reservedAt'])
+        && request.resource.data.status == 'sold'
+        && request.resource.data.soldAt == request.time
+        && request.resource.data.get('reservedBy', null) == null
+        && offer.status == 'accepted'
+        && offer.listingId == listingId
+        && offer.buyerId == request.resource.data.buyerId
+        && heldBy(resource.data) in [null, offer.buyerId];
+    }
+    // UC-B3: another student reserves a free fixed-price listing, filling a slot.
+    function buyerReserves(listingId) {
+      let slots = getAfter(doc('reservationSlots/' + request.auth.uid)).data;
+      return signedIn()
+        && request.auth.uid != resource.data.sellerId
+        && resource.data.status == 'active'
+        && resource.data.type == 'fixed'
+        && heldBy(resource.data) == null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reservedBy', 'reservedAt'])
+        && request.resource.data.reservedBy == request.auth.uid
+        && request.resource.data.reservedAt == request.time
+        && ((slots.get('a', null) != null && slots.a.listingId == listingId && slots.a.at == request.time)
+            || (slots.get('b', null) != null && slots.b.listingId == listingId && slots.b.at == request.time));
+    }
+    // UC-B3: the student holding a reservation gives it up.
+    function buyerCancels() {
+      return signedIn()
+        && resource.data.get('reservedBy', null) == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reservedBy', 'reservedAt'])
+        && request.resource.data.reservedBy == null
+        && request.resource.data.reservedAt == null;
     }
 
     // ── listings/{listingId} ─ Marketplace items (Student A) ──
@@ -128,12 +238,17 @@ service cloud.firestore {
         && request.resource.data.price is number
         && request.resource.data.price >= 0;
 
-      // UC-A2: seller can edit whitelisted fields or mark as sold (never flagCount/boostedUntil)
-      allow update: if isUser(resource.data.sellerId)
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['title', 'description', 'category', 'price', 'searchKeywords', 'status'])
-        && (request.resource.data.status == resource.data.status
-            || request.resource.data.status == 'sold');
+      // UC-A2: seller can edit whitelisted fields or mark as sold (never flagCount/boostedUntil).
+      // Student B adds three narrow cases: selling via an accepted offer, and a
+      // buyer reserving or cancelling (see the functions above).
+      allow update: if (isUser(resource.data.sellerId)
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['title', 'description', 'category', 'price', 'searchKeywords', 'status'])
+          && (request.resource.data.status == resource.data.status
+              || request.resource.data.status == 'sold'))
+        || sellerSellsViaOffer(listingId)
+        || buyerReserves(listingId)
+        || buyerCancels();
 
       allow delete: if isUser(resource.data.sellerId) || isAdmin();
     }
