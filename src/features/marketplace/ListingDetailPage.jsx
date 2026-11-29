@@ -7,13 +7,14 @@ import {
   deleteListing,
 } from "../../services/listings";
 import { CATEGORIES } from "../../mocks/data";
+import { useAuth } from "../../hooks/useAuth";
+import ListingActions from "../offers/ListingActions";
 
-// Temporary fallback until Student B merges useAuth()
-const TEMP_USER = { uid: "user_alex", displayName: "Alex Barbatu" };
 
 export default function ListingDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { user } = useAuth();
 
   const [listing, setListing] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -59,7 +60,7 @@ export default function ListingDetailPage() {
     );
   }
 
-  const isOwner = listing.sellerId === TEMP_USER.uid;
+  const isOwner = Boolean(user) && listing.sellerId === user.uid;
   const photos = listing.photoUrls?.length ? listing.photoUrls : listing.photoPaths || [];
 
   const handleSaveEdit = async (e) => {
@@ -245,11 +246,8 @@ export default function ListingDetailPage() {
 
       {/* Right 1/3: Student B & C Slots */}
       <div className="space-y-4">
-        <div
-          id="student-b-action-slot"
-          className="bg-white rounded-xl border border-dashed border-slate-300 p-5 text-sm text-slate-500"
-        >
-          Student B Action Slot (Offers / Reserve / Live Auction Bid Box)
+        <div id="student-b-action-slot" className="bg-white rounded-xl border border-slate-200 p-5">
+          <ListingActions listing={listing} />
         </div>
         <div
           id="student-c-chat-slot"

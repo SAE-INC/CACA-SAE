@@ -60,6 +60,61 @@ service cloud.firestore {
       allow update, delete: if false;
     }
    
+    // ── offers/{offerId} ─ UC-B1/B2 (Student B) ──
+    // The buyer creates a pending offer; accepting and rejecting happen only in
+    // the answerOffer function. Only the buyer and the seller can read it.
+    function offerListing() { return get(doc('listings/' + request.resource.data.listingId)).data; }
+
+    function validPriceOffer(o) {
+      return o.kind == 'price' && o.amount is int && o.amount > 0 && o.amount <= 1000000
+        && o.swapListingId == null && o.swapListingTitle == null;
+    }
+    function validSwapOffer(o) {
+      let swap = get(doc('listings/' + o.swapListingId)).data;
+      return o.kind == 'swap' && o.amount == null && o.swapListingId is string
+        && swap.sellerId == request.auth.uid && swap.status == 'active' && swap.type != 'auction'
+        && o.swapListingTitle == swap.title;
+    }
+
+    match /offers/{offerId} {
+      allow read: if isUser(resource.data.buyerId) || isUser(resource.data.sellerId);
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['listingId', 'listingTitle', 'sellerId', 'sellerName', 'buyerId',
+             'buyerName', 'kind', 'amount', 'swapListingId', 'swapListingTitle', 'message', 'status', 'rejectReason', 'createdAt'])
+        && request.resource.data.keys().hasAll(['listingId', 'listingTitle', 'sellerId', 'sellerName', 'buyerId',
+             'buyerName', 'kind', 'amount', 'swapListingId', 'swapListingTitle', 'message', 'status', 'rejectReason', 'createdAt'])
+        && isUser(request.resource.data.buyerId)
+        && request.resource.data.status == 'pending'
+        && request.resource.data.rejectReason == null
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.buyerName is string && request.resource.data.buyerName.size() <= 60
+        && request.resource.data.message is string && request.resource.data.message.size() <= 500
+        // The listing must exist, be for sale (or reserved by this buyer), belong to the named seller,
+        // and not be the buyer's own.
+        && (offerListing().status == 'active'
+            || (offerListing().status == 'reserved' && offerListing().reservedBy == request.auth.uid))
+        && offerListing().type in ['fixed', 'swap']
+        && offerListing().sellerId == request.resource.data.sellerId
+        && request.resource.data.sellerId != request.auth.uid
+        && request.resource.data.listingTitle == offerListing().title
+        && request.resource.data.sellerName == offerListing().sellerName
+        && (validPriceOffer(request.resource.data) || validSwapOffer(request.resource.data));
+
+      allow update, delete: if false;
+    }
+
+    // ── reservations/{id} and reservationCounters/{uid} ─ UC-B3 (Student B) ──
+    // Server-only writes (the "max 2" limit and the 24h timer live in functions).
+    match /reservations/{reservationId} {
+      allow read: if isUser(resource.data.buyerId) || isUser(resource.data.sellerId);
+      allow write: if false;
+    }
+    match /reservationCounters/{uid} {
+      allow read: if isUser(uid);
+      allow write: if false;
+    }
+
     // ── listings/{listingId} ─ Marketplace items (Student A) ──
     match /listings/{listingId} {
       allow read: if true;

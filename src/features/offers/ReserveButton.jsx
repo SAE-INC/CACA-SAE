@@ -1,27 +1,20 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "../../hooks/useAuth";
 import { MAX_ACTIVE_RESERVATIONS, toMillis, tradeErrorMessage } from "../../lib/trading";
-import { cancelReservation, reserveListing, subscribeListingReservation, subscribeMyReservations } from "../../services/reservations";
+import { cancelReservation, reserveListing, subscribeMyReservations } from "../../services/reservations";
 
 const formatUntil = (value) =>
   new Date(toMillis(value)).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
 
 // UC-B3: reserve a fixed-price listing for 24 hours (at most 2 at a time).
-export default function ReserveButton({ listing }) {
-  const { user, profile } = useAuth();
-  const [reservation, setReservation] = useState(null);
+// `reservation` is the listing's live reservation ({ id, buyerId, expiresAt }) or null.
+export default function ReserveButton({ listing, reservation }) {
+  const { user } = useAuth();
   const [activeCount, setActiveCount] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
-  useEffect(() => subscribeListingReservation(listing.id, setReservation), [listing.id]);
-  useEffect(
-    () =>
-      subscribeMyReservations(user.uid, ({ activeCount: n }) => setActiveCount(n), undefined, {
-        name: profile?.displayName,
-      }),
-    [user.uid, profile?.displayName]
-  );
+  useEffect(() => subscribeMyReservations(user.uid, ({ activeCount: n }) => setActiveCount(n)), [user.uid]);
 
   const run = async (fn) => {
     setBusy(true);
@@ -46,7 +39,7 @@ export default function ReserveButton({ listing }) {
         <p className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">
           Reserved for you until {formatUntil(reservation.expiresAt)}
         </p>
-        <button type="button" disabled={busy} onClick={() => run(() => cancelReservation(reservation.id, user.uid))} className={`${base} border border-slate-300 text-slate-700 hover:bg-slate-50`}>
+        <button type="button" disabled={busy} onClick={() => run(() => cancelReservation(reservation.id))} className={`${base} border border-slate-300 text-slate-700 hover:bg-slate-50`}>
           {busy ? "Cancelling…" : "Cancel reservation"}
         </button>
       </div>
@@ -62,7 +55,7 @@ export default function ReserveButton({ listing }) {
       <button
         type="button"
         disabled={busy || atLimit}
-        onClick={() => run(() => reserveListing({ listing, buyer: { uid: user.uid, name: profile?.displayName } }))}
+        onClick={() => run(() => reserveListing({ listing }))}
         className={`${base} border border-slate-300 text-slate-800 hover:bg-slate-50`}
       >
         {busy ? "Reserving…" : atLimit ? `${activeCount} of ${MAX_ACTIVE_RESERVATIONS} reservations used` : "Reserve for 24h"}

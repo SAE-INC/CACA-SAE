@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { useAuth } from "../../hooks/useAuth";
 import { OFFER_STATUS } from "../../lib/trading";
 import { subscribeMyOffersOnListing } from "../../services/offers";
-import { subscribeListingReservation } from "../../services/reservations";
+import { subscribeListingState } from "../../services/reservations";
 import AuctionPanel from "../auctions/AuctionPanel";
 import OfferDialog from "./OfferDialog";
 import ReserveButton from "./ReserveButton";
@@ -11,22 +11,27 @@ import ReserveButton from "./ReserveButton";
 // Fills A's "student-b-action-slot" on the listing page.
 export default function ListingActions({ listing }) {
   if (listing.type === "auction") return <AuctionPanel listing={listing} />;
-  return <OfferActions listing={listing} />;
+  return <OfferActions initialListing={listing} />;
 }
 
-function OfferActions({ listing }) {
+function OfferActions({ initialListing }) {
   const { user } = useAuth();
   const [open, setOpen] = useState(false);
   const [myOffers, setMyOffers] = useState([]);
-  const [reservation, setReservation] = useState(null);
+  // Live listing document: status changes (sold, reserved) show up instantly.
+  const [state, setState] = useState({ listing: initialListing, reservation: null });
 
+  const listingId = initialListing.id;
   const uid = user?.uid;
-  useEffect(() => (uid ? subscribeMyOffersOnListing(listing.id, uid, setMyOffers) : undefined), [listing.id, uid]);
-  useEffect(() => subscribeListingReservation(listing.id, setReservation), [listing.id]);
+  useEffect(() => subscribeListingState(listingId, setState), [listingId]);
+  useEffect(() => (uid ? subscribeMyOffersOnListing(listingId, uid, setMyOffers) : undefined), [listingId, uid]);
 
+  const listing = state.listing ?? initialListing;
+  const { reservation } = state;
   const pending = myOffers.find((o) => o.status === OFFER_STATUS.PENDING);
+  const accepted = myOffers.find((o) => o.status === OFFER_STATUS.ACCEPTED);
   const reservedByOther = reservation && reservation.buyerId !== uid;
-  const available = listing.status === "active";
+  const forSale = state.listing !== null && (listing.status === "active" || listing.status === "reserved");
 
   return (
     <div className="space-y-4">
@@ -38,9 +43,16 @@ function OfferActions({ listing }) {
         {reservation && (
           <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-sky-100 text-sky-800">Reserved</span>
         )}
+        {listing.status === "sold" && (
+          <span className="inline-block mt-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-200 text-slate-700">Sold</span>
+        )}
       </div>
 
-      {!available ? (
+      {accepted ? (
+        <p className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">
+          The seller accepted your offer. Message them to arrange the handover.
+        </p>
+      ) : !forSale ? (
         <p className="text-sm text-slate-600">This listing is no longer available.</p>
       ) : !user ? (
         <Link
@@ -74,11 +86,11 @@ function OfferActions({ listing }) {
               {reservedByOther ? "Reserved by someone else" : "Make offer"}
             </button>
           )}
-          {listing.type === "fixed" && <ReserveButton listing={listing} />}
+          {listing.type === "fixed" && <ReserveButton listing={listing} reservation={reservation} />}
         </>
       )}
 
-      {open && <OfferDialog listing={listing} onClose={() => setOpen(false)} />}
+      {open && <OfferDialog listing={listing} hasPendingOffer={Boolean(pending)} onClose={() => setOpen(false)} />}
     </div>
   );
 }

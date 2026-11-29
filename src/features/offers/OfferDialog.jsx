@@ -2,11 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { useAuth } from "../../hooks/useAuth";
 import { MAX_MESSAGE_LENGTH, tradeErrorMessage } from "../../lib/trading";
-import { subscribeListings } from "../../services/listings";
-import { makeOffer } from "../../services/offers";
+import { makeOffer, subscribeMySwapCandidates } from "../../services/offers";
 
 // UC-B1: offer a price, or one of my own listings as a swap, plus a message.
-export default function OfferDialog({ listing, onClose, onSent }) {
+export default function OfferDialog({ listing, hasPendingOffer = false, onClose, onSent }) {
   const { user, profile } = useAuth();
   const [kind, setKind] = useState(listing.type === "swap" ? "swap" : "price");
   const [amount, setAmount] = useState("");
@@ -17,13 +16,7 @@ export default function OfferDialog({ listing, onClose, onSent }) {
   const [busy, setBusy] = useState(false);
   const dialogRef = useRef(null);
 
-  useEffect(
-    () =>
-      subscribeListings({}, (items) =>
-        setMyListings(items.filter((l) => l.sellerId === user.uid && l.type !== "auction" && l.id !== listing.id))
-      ),
-    [user.uid, listing.id]
-  );
+  useEffect(() => subscribeMySwapCandidates(user.uid, listing.id, setMyListings), [user.uid, listing.id]);
 
   useEffect(() => {
     dialogRef.current?.showModal();
@@ -41,6 +34,7 @@ export default function OfferDialog({ listing, onClose, onSent }) {
         amount: kind === "price" ? Number(amount) : null,
         swapListing: myListings.find((l) => l.id === swapId),
         message,
+        hasPendingOffer,
       });
       onSent?.(offer);
       onClose();

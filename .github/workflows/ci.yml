@@ -15,3 +15,5 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm test -- --run
+      - run: npm --prefix functions ci
+      - run: npm --prefix functions test
