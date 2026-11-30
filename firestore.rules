@@ -7,7 +7,13 @@ service cloud.firestore {
     function signedIn() { return request.auth != null; }
     function isAdmin()  { return signedIn() && request.auth.token.admin == true; }
     function isUser(uid) { return signedIn() && request.auth.uid == uid; }
-    function doc(path) { return /databases/$(database)/documents/$(path); }
+    // Document paths: one segment per $(...), the standard form.
+    function userPath(uid)        { return /databases/$(database)/documents/users/$(uid); }
+    function usernamePath(name)   { return /databases/$(database)/documents/usernames/$(name); }
+    function listingPath(id)      { return /databases/$(database)/documents/listings/$(id); }
+    function offerPath(id)        { return /databases/$(database)/documents/offers/$(id); }
+    function lockPath(id)         { return /databases/$(database)/documents/offerLocks/$(id); }
+    function slotsPath(uid)       { return /databases/$(database)/documents/reservationSlots/$(uid); }
 
     function optionalString(data, key, maxLen) {
       return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
@@ -36,7 +42,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         // A username must be claimed in usernames/ in the same transaction.
         && (request.resource.data.get('username', null) == null
-            || getAfter(doc('usernames/' + request.resource.data.username)).data.uid == uid);
+            || getAfter(usernamePath(request.resource.data.username)).data.uid == uid);
 
       // UC-S3 (Student A): only profile fields; username, ratings and createdAt are fixed.
       allow update: if isUser(uid)
@@ -55,8 +61,8 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['uid'])
         && request.resource.data.uid == request.auth.uid
         // Only together with creating your own profile, so nobody hoards names.
-        && !exists(doc('users/' + request.auth.uid))
-        && getAfter(doc('users/' + request.auth.uid)).data.username == name;
+        && !exists(userPath(request.auth.uid))
+        && getAfter(userPath(request.auth.uid)).data.username == name;
       allow update, delete: if false;
     }
    
@@ -64,21 +70,24 @@ service cloud.firestore {
     // No Cloud Functions: these rules are the authority for UC-B1/B2/B3.
 
     // A reservation is { reservedBy, reservedAt } on a listing and lasts 24 hours.
+    // Every helper below guards its lookups so it returns false instead of an
+    // error (a missing field or document never breaks a neighbouring check).
     function heldBy(l) {
-      return l.get('reservedBy', null) != null && l.reservedAt + duration.value(24, 'h') > request.time
+      return l.get('reservedBy', null) is string && l.get('reservedAt', null) is timestamp
+          && l.reservedAt + duration.value(24, 'h') > request.time
         ? l.reservedBy : null;
     }
 
     // ── offers/{offerId} (UC-B1, UC-B2) ──
-    function offerListing() { return get(doc('listings/' + request.resource.data.listingId)).data; }
-    function offerLock(listingId) { return doc('offerLocks/' + listingId + '_' + request.auth.uid); }
+    function offerListing() { return get(listingPath(request.resource.data.listingId)).data; }
+    function offerLock(listingId) { return lockPath(listingId + '_' + request.auth.uid); }
 
     function validPriceOffer(o) {
       return o.kind == 'price' && o.amount is int && o.amount > 0 && o.amount <= 1000000
         && o.swapListingId == null && o.swapListingTitle == null;
     }
     function validSwapOffer(o) {
-      let swap = get(doc('listings/' + o.swapListingId)).data;
+      let swap = get(listingPath(o.swapListingId)).data;
       return o.kind == 'swap' && o.amount == null && o.swapListingId is string
         && swap.sellerId == request.auth.uid && swap.status == 'active' && swap.type != 'auction'
         && o.swapListingTitle == swap.title;
@@ -123,9 +132,9 @@ service cloud.firestore {
                   || (request.resource.data.rejectReason is string && request.resource.data.rejectReason.size() <= 200)))
             || (request.resource.data.status == 'accepted'
               && request.resource.data.rejectReason == null
-              && getAfter(doc('listings/' + resource.data.listingId)).data.status == 'sold'
-              && getAfter(doc('listings/' + resource.data.listingId)).data.buyerId == resource.data.buyerId
-              && getAfter(doc('listings/' + resource.data.listingId)).data.soldViaOfferId == offerId));
+              && getAfter(listingPath(resource.data.listingId)).data.status == 'sold'
+              && getAfter(listingPath(resource.data.listingId)).data.buyerId == resource.data.buyerId
+              && getAfter(listingPath(resource.data.listingId)).data.soldViaOfferId == offerId));
 
       allow delete: if false;
     }
@@ -137,13 +146,13 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.keys().hasOnly(['offerId', 'buyerId', 'sellerId'])
         && isUser(request.resource.data.buyerId)
-        && getAfter(doc('offers/' + request.resource.data.offerId)).data.buyerId == request.auth.uid
-        && getAfter(doc('offers/' + request.resource.data.offerId)).data.sellerId == request.resource.data.sellerId
-        && lockId == getAfter(doc('offers/' + request.resource.data.offerId)).data.listingId + '_' + request.auth.uid;
+        && getAfter(offerPath(request.resource.data.offerId)).data.buyerId == request.auth.uid
+        && getAfter(offerPath(request.resource.data.offerId)).data.sellerId == request.resource.data.sellerId
+        && lockId == getAfter(offerPath(request.resource.data.offerId)).data.listingId + '_' + request.auth.uid;
       // Removed by the seller when the offer is answered.
       allow delete: if signedIn()
         && (isUser(resource.data.sellerId) || isUser(resource.data.buyerId))
-        && getAfter(doc('offers/' + resource.data.offerId)).data.status != 'pending';
+        && getAfter(offerPath(resource.data.offerId)).data.status != 'pending';
       allow update: if false;
     }
 
@@ -152,14 +161,16 @@ service cloud.firestore {
     // sale and reserved by this user. A slot can only be (re)filled when it isn't
     // live, and only emptied when its listing is no longer reserved by the user.
     function slotLive(slot, uid) {
-      return slot != null
-        && get(doc('listings/' + slot.listingId)).data.status == 'active'
-        && heldBy(get(doc('listings/' + slot.listingId)).data) == uid;
+      return slot != null && slot.get('listingId', null) is string
+        && exists(listingPath(slot.listingId))
+        && get(listingPath(slot.listingId)).data.get('status', null) == 'active'
+        && heldBy(get(listingPath(slot.listingId)).data) == uid;
     }
     function slotLiveAfter(slot, uid) {
-      return slot != null
-        && getAfter(doc('listings/' + slot.listingId)).data.status == 'active'
-        && heldBy(getAfter(doc('listings/' + slot.listingId)).data) == uid;
+      return slot != null && slot.get('listingId', null) is string
+        && existsAfter(listingPath(slot.listingId))
+        && getAfter(listingPath(slot.listingId)).data.get('status', null) == 'active'
+        && heldBy(getAfter(listingPath(slot.listingId)).data) == uid;
     }
     function slotChangeOk(key, uid) {
       let before = resource == null ? null : resource.data.get(key, null);
@@ -168,11 +179,12 @@ service cloud.firestore {
         || (after == null && !slotLiveAfter(before, uid))
         || (after != null && !slotLive(before, uid)
             && after.keys().hasOnly(['listingId', 'listingTitle', 'at'])
-            && after.listingId is string
-            && after.at == request.time
-            && getAfter(doc('listings/' + after.listingId)).data.reservedBy == uid
-            && getAfter(doc('listings/' + after.listingId)).data.reservedAt == request.time
-            && after.listingTitle == getAfter(doc('listings/' + after.listingId)).data.title);
+            && after.get('listingId', null) is string
+            && after.get('at', null) == request.time
+            && existsAfter(listingPath(after.listingId))
+            && getAfter(listingPath(after.listingId)).data.get('reservedBy', null) == uid
+            && getAfter(listingPath(after.listingId)).data.get('reservedAt', null) == request.time
+            && after.listingTitle == getAfter(listingPath(after.listingId)).data.title);
     }
 
     match /reservationSlots/{uid} {
@@ -186,43 +198,56 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Extra ways a listing may change, used by the listings block below.
+    // Extra ways a listing may change, used by the listings block below. Each one
+    // starts with cheap checks on who is writing, so the others stop immediately,
+    // and only then reads other documents.
     // UC-B2: the seller sells to the buyer of an offer accepted in the same transaction.
     function sellerSellsViaOffer(listingId) {
-      let offer = getAfter(doc('offers/' + request.resource.data.soldViaOfferId)).data;
       return isUser(resource.data.sellerId)
         && resource.data.status == 'active'
+        && request.resource.data.get('soldViaOfferId', null) is string
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['status', 'buyerId', 'soldAt', 'soldViaOfferId', 'reservedBy', 'reservedAt'])
         && request.resource.data.status == 'sold'
-        && request.resource.data.soldAt == request.time
+        && request.resource.data.get('soldAt', null) == request.time
         && request.resource.data.get('reservedBy', null) == null
-        && offer.status == 'accepted'
-        && offer.listingId == listingId
-        && offer.buyerId == request.resource.data.buyerId
+        && existsAfter(offerPath(request.resource.data.soldViaOfferId))
+        && soldViaAcceptedOffer(listingId);
+    }
+    function soldViaAcceptedOffer(listingId) {
+      let offer = getAfter(offerPath(request.resource.data.soldViaOfferId)).data;
+      return offer.get('status', null) == 'accepted'
+        && offer.get('listingId', null) == listingId
+        && offer.get('buyerId', null) == request.resource.data.get('buyerId', null)
         && heldBy(resource.data) in [null, offer.buyerId];
     }
     // UC-B3: another student reserves a free fixed-price listing, filling a slot.
     function buyerReserves(listingId) {
-      let slots = getAfter(doc('reservationSlots/' + request.auth.uid)).data;
       return signedIn()
         && request.auth.uid != resource.data.sellerId
         && resource.data.status == 'active'
-        && resource.data.type == 'fixed'
+        && resource.data.get('type', null) == 'fixed'
         && heldBy(resource.data) == null
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reservedBy', 'reservedAt'])
-        && request.resource.data.reservedBy == request.auth.uid
-        && request.resource.data.reservedAt == request.time
-        && ((slots.get('a', null) != null && slots.a.listingId == listingId && slots.a.at == request.time)
-            || (slots.get('b', null) != null && slots.b.listingId == listingId && slots.b.at == request.time));
+        && request.resource.data.get('reservedBy', null) == request.auth.uid
+        && request.resource.data.get('reservedAt', null) == request.time
+        && existsAfter(slotsPath(request.auth.uid))
+        && slotClaimed(listingId);
+    }
+    function slotClaimed(listingId) {
+      let slots = getAfter(slotsPath(request.auth.uid)).data;
+      let a = slots.get('a', null);
+      let b = slots.get('b', null);
+      return (a != null && a.get('listingId', null) == listingId && a.get('at', null) == request.time)
+        || (b != null && b.get('listingId', null) == listingId && b.get('at', null) == request.time);
     }
     // UC-B3: the student holding a reservation gives it up.
     function buyerCancels() {
       return signedIn()
         && resource.data.get('reservedBy', null) == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reservedBy', 'reservedAt'])
-        && request.resource.data.reservedBy == null
-        && request.resource.data.reservedAt == null;
+        && request.resource.data.get('reservedBy', null) == null
+        && request.resource.data.get('reservedAt', null) == null;
     }
 
     // ── listings/{listingId} ─ Marketplace items (Student A) ──
