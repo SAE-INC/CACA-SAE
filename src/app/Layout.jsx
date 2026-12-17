@@ -1,6 +1,8 @@
 import { Link, NavLink, Outlet } from "react-router";
 import { useAuth } from "../hooks/useAuth";
 import { AccountMenu, VerifyEmailBanner } from "../features/auth/AccountMenu";
+import AdSlot from "../features/ads/AdSlot";
+import { AD_SLOTS } from "../features/ads/adInventory";
 
 export default function Layout() {
   const { isAdmin } = useAuth();
@@ -57,9 +59,27 @@ export default function Layout() {
       </header>
       <VerifyEmailBanner />
 
+      {/* Ads on every page: a slim strip under the menu, a banner at the bottom. */}
+      <div className="max-w-7xl w-full mx-auto px-6 pt-4">
+        <AdSlot format="leaderboard" slot={AD_SLOTS.top} />
+      </div>
+
       <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8">
         <Outlet />
       </main>
+
+      <div className="max-w-7xl w-full mx-auto px-6 pb-8">
+        <AdSlot format="banner" slot={AD_SLOTS.bottom} />
+      </div>
+
+      <footer className="border-t border-white/[0.08] bg-[#121018]">
+        <div className="max-w-7xl mx-auto px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[#847b94]">
+          <span>Campus Auctioning and Claim App · UPT</span>
+          <Link to="/advertise" className="font-medium text-[#a99fb8] hover:text-[#f6f2fa] transition-colors">
+            Advertise with us
+          </Link>
+        </div>
+      </footer>
     </div>
   );
 }

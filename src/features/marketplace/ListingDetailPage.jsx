@@ -9,6 +9,8 @@ import {
 import { CATEGORIES } from "../../mocks/data";
 import { useAuth } from "../../hooks/useAuth";
 import ListingActions from "../offers/ListingActions";
+import AdSlot from "../ads/AdSlot";
+import { AD_SLOTS } from "../ads/adInventory";
 
 
 export default function ListingDetailPage() {
@@ -255,6 +257,8 @@ export default function ListingDetailPage() {
         >
           Student C Slot (Message Seller / Flag Listing)
         </div>
+        <AdSlot format="rectangle" slot={AD_SLOTS.pageFirst} />
+        <AdSlot format="rectangle" slot={AD_SLOTS.pageSecond} />
       </div>
     </div>
   );

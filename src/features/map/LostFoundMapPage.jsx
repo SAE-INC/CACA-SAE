@@ -5,6 +5,8 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { subscribeReports } from "../../services/reports";
 import { CATEGORIES } from "../../mocks/data";
+import AdSlot from "../ads/AdSlot";
+import { AD_SLOTS } from "../ads/adInventory";
 import { MAP_BOUNDS, MAP_MAX_ZOOM, MAP_MIN_ZOOM, TILE_URL, UPT_CENTER } from "./mapConfig";
 
 
@@ -111,6 +113,8 @@ export default function LostFoundMapPage() {
           ))}
         </MapContainer>
       </div>
+
+      <AdSlot format="banner" slot={AD_SLOTS.pageFirst} />
     </div>
   );
 }
