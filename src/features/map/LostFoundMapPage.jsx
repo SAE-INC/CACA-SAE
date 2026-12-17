@@ -5,15 +5,8 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { subscribeReports } from "../../services/reports";
 import { CATEGORIES } from "../../mocks/data";
+import { MAP_BOUNDS, MAP_MAX_ZOOM, MAP_MIN_ZOOM, TILE_URL, UPT_CENTER } from "./mapConfig";
 
-export const TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-export const UPT_CENTER = [45.7475, 21.2262];
-export const MAP_BOUNDS = [
-  [45.68, 21.1],
-  [45.82, 21.35],
-];
-export const MAP_MIN_ZOOM = 13;
-export const MAP_MAX_ZOOM = 19;
 
 const lostIcon = L.divIcon({
   className: "",

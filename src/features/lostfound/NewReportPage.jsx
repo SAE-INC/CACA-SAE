@@ -11,7 +11,7 @@ import {
   MAP_BOUNDS,
   MAP_MIN_ZOOM,
   MAP_MAX_ZOOM,
-} from "../map/LostFoundMapPage";
+} from "../map/mapConfig";
 
 const lostPinIcon = L.divIcon({
   className: "",
