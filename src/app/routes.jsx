@@ -10,6 +10,7 @@ import RegisterPage from "../features/auth/RegisterPage";
 import ForgotPasswordPage from "../features/auth/ForgotPasswordPage";
 import { RequireAdmin, RequireAuth } from "../features/auth/RequireAuth";
 import MyOffersPage from "../features/offers/MyOffersPage";
+import AdvertisePage from "../features/ads/AdvertisePage";
 
 function PlaceholderScreen({ title, owner }) {
   return (
@@ -33,6 +34,7 @@ export default function AppRoutes() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/advertise" element={<AdvertisePage />} />
 
           {/* Signed-in students only */}
           <Route element={<RequireAuth />}>

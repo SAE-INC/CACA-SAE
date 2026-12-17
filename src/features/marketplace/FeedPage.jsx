@@ -2,6 +2,10 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { subscribeListings } from "../../services/listings";
 import { CATEGORIES, toDate } from "../../mocks/data";
+import AdSlot from "../ads/AdSlot";
+import { AD_SLOTS } from "../ads/adInventory";
+
+const AD_EVERY = 6;
 
 function parseDate(val) {
   if (!val) return new Date(0);
@@ -103,10 +107,10 @@ useEffect(() => {
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {listings.map((item) => {
+          {listings.flatMap((item, index) => {
             const isBoosted = parseDate(item.boostedUntil) > new Date();
             const thumbnail = item.photoUrls?.[0] || item.photoPaths?.[0] || "";
-            return (
+            const card = (
               <Link
                 key={item.id}
                 to={`/listings/${item.id}`}
@@ -160,6 +164,14 @@ useEffect(() => {
                 </div>
               </Link>
             );
+
+            // An ad card after every AD_EVERY listings, or once after a short list.
+            const position = index + 1;
+            const adHere =
+              position % AD_EVERY === 0 || (listings.length < AD_EVERY && position === listings.length);
+            return adHere
+              ? [card, <AdSlot key={`ad-${position}`} format="card" slot={AD_SLOTS.feedStart + Math.ceil(position / AD_EVERY) - 1} />]
+              : [card];
           })}
         </div>
       )}
