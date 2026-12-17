@@ -1,1 +1,173 @@
 @import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Cormorant Garamond", Georgia, serif;
+
+  /* Muted velvet-plum, dusty-wine, and sage accents */
+  --color-indigo-500: #8768a6;
+  --color-indigo-600: #6e508c;
+  --color-indigo-700: #5c4178;
+
+  --color-rose-500: #b5546e;
+  --color-rose-600: #993f58;
+  --color-rose-700: #803248;
+
+  --color-emerald-600: #357a68;
+  --color-emerald-700: #2b6656;
+}
+
+@layer base {
+  html,
+  body {
+    min-height: 100%;
+    background-color: #0f0e13;
+    background-image:
+      radial-gradient(ellipse 75% 45% at 20% -10%, rgba(135, 104, 166, 0.14), transparent 65%),
+      radial-gradient(ellipse 65% 40% at 85% -15%, rgba(168, 69, 98, 0.11), transparent 65%);
+    background-attachment: fixed;
+    color: #efebf4;
+    font-family: var(--font-sans);
+    color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2 {
+    letter-spacing: -0.02em;
+    color: #f6f2fa;
+  }
+
+  input,
+  select,
+  textarea {
+    background-color: rgba(255, 255, 255, 0.03);
+    color: #efebf4;
+    border-color: rgba(255, 255, 255, 0.1);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+  }
+
+  select option {
+    background-color: #17151f;
+    color: #efebf4;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: #78708a;
+  }
+
+  input:focus,
+  select:focus,
+  textarea:focus {
+    outline: none;
+    background-color: rgba(255, 255, 255, 0.045);
+    border-color: rgba(181, 84, 110, 0.65);
+    box-shadow: 0 0 0 3px rgba(181, 84, 110, 0.15);
+  }
+}
+
+/* Soft dark surfaces & whisper-thin borders across all existing pages */
+.bg-slate-50 {
+  background-color: transparent;
+}
+.bg-white {
+  background-color: rgba(24, 22, 31, 0.82);
+  backdrop-filter: blur(12px);
+}
+.bg-slate-100 {
+  background-color: rgba(255, 255, 255, 0.05);
+}
+.bg-slate-200 {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+.hover\:bg-slate-100:hover,
+.hover\:bg-slate-50:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.border-slate-200 {
+  border-color: rgba(255, 255, 255, 0.08);
+}
+.border-slate-300 {
+  border-color: rgba(255, 255, 255, 0.13);
+}
+
+.text-slate-900 {
+  color: #f6f2fa;
+}
+.text-slate-800 {
+  color: #e6e0ee;
+}
+.text-slate-700 {
+  color: #cbc3d6;
+}
+.text-slate-600 {
+  color: #9e95ad;
+}
+.text-slate-500 {
+  color: #847b94;
+}
+.text-slate-400 {
+  color: #6b637a;
+}
+
+/* Soften pastel badges/pills used across listings, offers & auth */
+.bg-indigo-50 {
+  background-color: rgba(135, 104, 166, 0.16);
+}
+.text-indigo-600,
+.text-indigo-700 {
+  color: #c7b0e0;
+}
+.bg-rose-50 {
+  background-color: rgba(181, 84, 110, 0.16);
+}
+.text-rose-600,
+.text-rose-700 {
+  color: #e295aa;
+}
+.bg-emerald-50 {
+  background-color: rgba(53, 122, 104, 0.18);
+}
+.text-emerald-700,
+.text-emerald-800 {
+  color: #84cbb7;
+}
+.bg-amber-50 {
+  background-color: rgba(214, 174, 112, 0.1);
+}
+.border-amber-200 {
+  border-color: rgba(214, 174, 112, 0.25);
+}
+.text-amber-800,
+.text-amber-700 {
+  color: #e3c28d;
+}
+
+/* Soft card depth */
+.rounded-xl.border {
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+}
+
+/* Matching moody Leaflet popups & hover tooltips */
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background-color: #191721;
+  color: #efebf4;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+}
+
+.leaflet-tooltip {
+  background-color: rgba(25, 23, 33, 0.94);
+  color: #f6f2fa;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  padding: 4px 8px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.leaflet-tooltip-top::before {
+  border-top-color: rgba(25, 23, 33, 0.94);
+}
