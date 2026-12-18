@@ -1,10 +1,13 @@
 import AppRoutes from "./app/routes";
 import AuthProvider from "./features/auth/AuthProvider";
+import WalletProvider from "./features/wallet/WalletProvider";
 
 export default function App() {
   return (
     <AuthProvider>
-      <AppRoutes />
+      <WalletProvider>
+        <AppRoutes />
+      </WalletProvider>
     </AuthProvider>
   );
 }

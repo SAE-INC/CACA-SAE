@@ -2,6 +2,7 @@ import { Link, NavLink, Outlet } from "react-router";
 import { useAuth } from "../hooks/useAuth";
 import { AccountMenu, VerifyEmailBanner } from "../features/auth/AccountMenu";
 import AdSlot from "../features/ads/AdSlot";
+import WalletBadge from "../features/wallet/WalletBadge";
 import { AD_SLOTS } from "../features/ads/adInventory";
 
 export default function Layout() {
@@ -34,13 +35,7 @@ export default function Layout() {
           </nav>
 
           <div className="relative z-10 flex items-center gap-2 pl-2 bg-[#121018] whitespace-nowrap">
-            <Link
-              to="/wallet"
-              className="px-3 py-1.5 rounded-full bg-[#241e1b] border border-[#e3c28d]/30 text-[#e3c28d] text-xs font-medium whitespace-nowrap hover:border-[#e3c28d]/55 transition-colors"
-              title="50 tokens locked in escrow"
-            >
-              100 Tokens (50 locked)
-            </Link>
+            <WalletBadge />
             <Link
               to="/listings/new"
               className="px-3 py-1.5 rounded-lg bg-[#6e508c] border border-white/10 text-[#faf7fc] text-sm font-medium whitespace-nowrap hover:bg-[#7d5c9e] transition-colors"

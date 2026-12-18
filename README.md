@@ -244,7 +244,7 @@ const { user, profile, isAdmin, loading, refreshClaims } = useAuth();
 * `bio`: `string` (max 300)
 * `ratingAvg`, `ratingCount`: `number` (start at `0`; only server code changes them)
 * `createdAt`: `Timestamp`
-* No email (stays in Firebase Auth) and no `role` (the admin flag is a custom claim). Creating this document is the signal for C's welcome-email and wallet trigger.
+* No email (stays in Firebase Auth) and no `role` (the admin flag is a custom claim). The wallet is created separately by the app on first sign-in (see Wallets and ledger).
 
 ### `usernames/{username}` (Owner: Student B)
 * `uid`: `string`. Written once, in the same transaction as `users/{uid}`; never updated or deleted.
@@ -274,6 +274,34 @@ Written only by server code; the owner reads them and may set `read: true`.
 * `read`: `boolean` · `createdAt`: `Timestamp`
 * The bell shows a live count of `read == false`, newest 20 first.
 
+### Wallets and ledger (Owner: Student C)
+Tokens live in `wallets/{uid}`; every change is explained by exactly one entry in `transactions/{entryId}` (the ledger). Nobody edits a wallet on its own: the rules refuse any wallet write that does not create a new ledger entry in the same transaction.
+* `wallets/{uid}`: `balance`, `locked`: `number` (whole tokens, `0 <= locked <= balance`) · `lastEntryId`: `string` · `updatedAt`: `Timestamp`
+* Available to spend = `balance - locked`. Locked tokens are held for open bids and bounties.
+* `transactions/{entryId}`: `uid`, `type`, `amount` (change to balance), `lockedChange` (change to locked), `balanceAfter`, `lockedAfter`, `refId` (listing, report or user it is about), `createdAt`. Append-only: never updated or deleted. The owner (and admins) can read their own history.
+* `type`: `"SIGNUP_BONUS" | "PURCHASE" | "BID_LOCK" | "BID_UNLOCK" | "AUCTION_PAY" | "AUCTION_EARN" | "BOOST" | "BOUNTY_LOCK" | "BOUNTY_UNLOCK" | "BOUNTY_PAY" | "BOUNTY_EARN" | "REVIEW_REWARD"`. Only `SIGNUP_BONUS` is allowed by the rules so far; each owner adds a rule for their own types in `ledgerEntryAllowed()` in `firestore.rules`.
+* The wallet (100 tokens + a `SIGNUP_BONUS` entry `signup_{uid}`) is created by the app on first sign-in, so there is no trigger to wait for.
+
+Reading the balance in a component:
+```js
+import { useWallet } from "../../hooks/useWallet";
+const { wallet, loading, error } = useWallet(); // wallet: { balance, locked, available } | null
+```
+
+Changing tokens (inside your own `runTransaction`, one entry per wallet, reads before writes):
+```js
+import { readWallet, writeLedgerEntry } from "../../services/wallet";
+await runTransaction(db, async (tx) => {
+  const wallet = await readWallet(tx, uid); // throws walletError("no-wallet") if missing
+  // ...your other reads...
+  writeLedgerEntry(tx, wallet, {
+    entryId: `bidlock_${bidId}`, // unique and predictable: one entry per bid
+    type: "BID_LOCK", amount: 0, lockedChange: bid, refId: listingId,
+  }); // throws walletError("insufficient-available") etc., see src/lib/ledger.js
+  // ...your other writes...
+});
+```
+
 ### Deadlines without a server
 The project stays on the free Spark plan, so there are no scheduled jobs. Anything with a deadline stores its start time and is judged by time when read: reservations end 24h after `reservedAt` (done), and auctions will end at `endsAt` (Sprint 4).
 
@@ -284,7 +312,7 @@ The project stays on the free Spark plan, so there are no scheduled jobs. Anythi
 ### Prerequisites
 1. **Node.js 24 LTS** (`fnm install 24 && fnm default 24`)
 2. **Temurin JDK 21** (`java -version` must be 21+ for Firebase CLI 15 emulators)
-3. **Firebase CLI** (`npm install -g firebase-tools`)
+3. **Firebase CLI 15** (`npm install -g firebase-tools@15`; version 16 needs Java 25 for the emulators)
 
 ### Run Locally
 ```bash

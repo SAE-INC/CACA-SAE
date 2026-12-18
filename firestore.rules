@@ -277,5 +277,100 @@ service cloud.firestore {
 
       allow delete: if isUser(resource.data.sellerId) || isAdmin();
     }
+
+    // ── Student C: wallets and the append-only ledger (UC-C6) ──
+    // No Cloud Functions, so these rules are the bank. A wallet changes only
+    // together with exactly one NEW ledger entry, written in the same
+    // transaction, whose numbers explain the change. Who may write which entry
+    // type is decided in ledgerEntryAllowed() below: each student adds the
+    // types their features need there, with a rules test.
+    function walletPath(uid) { return /databases/$(database)/documents/wallets/$(uid); }
+    function ledgerPath(id)  { return /databases/$(database)/documents/transactions/$(id); }
+
+    // balance >= 0, 0 <= locked <= balance, whole numbers, server time.
+    function validWallet(w) {
+      return w.keys().hasOnly(['balance', 'locked', 'lastEntryId', 'updatedAt'])
+        && w.balance is int && w.locked is int
+        && w.balance >= 0 && w.locked >= 0 && w.locked <= w.balance
+        && w.lastEntryId is string
+        && w.updatedAt == request.time;
+    }
+
+    // The entry the wallet now names exists after this write, belongs to this
+    // wallet, and takes it from (balanceBefore, lockedBefore) to its new numbers.
+    function entryExplainsWallet(uid, w, balanceBefore, lockedBefore) {
+      let e = getAfter(ledgerPath(w.lastEntryId)).data;
+      return e.uid == uid
+        && e.amount == w.balance - balanceBefore
+        && e.lockedChange == w.locked - lockedBefore
+        && e.balanceAfter == w.balance
+        && e.lockedAfter == w.locked;
+    }
+
+    match /wallets/{uid} {
+      // Any signed-in student may read a single wallet, so a transfer (auction
+      // payment, bounty) can read the other side inside its transaction.
+      allow get: if signedIn();
+      allow list: if false;
+
+      // Created once per account by its owner, with the signup bonus.
+      allow create: if isUser(uid)
+        && validWallet(request.resource.data)
+        && request.resource.data.balance == 100
+        && request.resource.data.locked == 0
+        && request.resource.data.lastEntryId == 'signup_' + uid
+        && entryExplainsWallet(uid, request.resource.data, 0, 0);
+
+      // Every later change names a ledger entry that didn't exist before this
+      // write. The entry's own create rule decides who may make that change.
+      allow update: if signedIn()
+        && validWallet(request.resource.data)
+        && request.resource.data.lastEntryId != resource.data.lastEntryId
+        && !exists(ledgerPath(request.resource.data.lastEntryId))
+        && entryExplainsWallet(uid, request.resource.data, resource.data.balance, resource.data.locked);
+
+      allow delete: if false;
+    }
+
+    function validEntry(e) {
+      return e.keys().hasOnly(['uid', 'type', 'amount', 'lockedChange', 'balanceAfter', 'lockedAfter', 'refId', 'createdAt'])
+        && e.keys().hasAll(['uid', 'type', 'amount', 'lockedChange', 'balanceAfter', 'lockedAfter', 'refId', 'createdAt'])
+        && e.uid is string && e.type is string && e.refId is string
+        && e.amount is int && e.lockedChange is int
+        && e.balanceAfter is int && e.lockedAfter is int
+        && e.createdAt == request.time;
+    }
+
+    // One line per entry type: who may create it, and what it must look like.
+    // Student A adds BOOST, BOUNTY_LOCK and BOUNTY_UNLOCK; Student B adds
+    // BID_LOCK, BID_UNLOCK, AUCTION_PAY and AUCTION_EARN; Student C adds
+    // REVIEW_REWARD, BOUNTY_PAY and BOUNTY_EARN. PURCHASE needs a server.
+    function ledgerEntryAllowed(entryId, e) {
+      return (e.type == 'SIGNUP_BONUS' && signupBonusOk(entryId, e));
+    }
+
+    // SIGNUP_BONUS: +100, only by the account itself, only while its wallet
+    // is being created. The fixed ID signup_<uid> makes it once per account.
+    function signupBonusOk(entryId, e) {
+      return isUser(e.uid)
+        && entryId == 'signup_' + e.uid
+        && e.amount == 100 && e.lockedChange == 0
+        && e.refId == e.uid
+        && !exists(walletPath(e.uid));
+    }
+
+    // ── transactions/{entryId}: the ledger. Append-only: never updated or deleted ──
+    match /transactions/{entryId} {
+      // Owners read their own history; queries must filter where uid == me.
+      allow read: if isUser(resource.data.uid) || isAdmin();
+
+      // Only as part of the wallet change that names it.
+      allow create: if signedIn()
+        && validEntry(request.resource.data)
+        && getAfter(walletPath(request.resource.data.uid)).data.lastEntryId == entryId
+        && ledgerEntryAllowed(entryId, request.resource.data);
+
+      allow update, delete: if false;
+    }
   }
 }
