@@ -11,6 +11,7 @@ import ForgotPasswordPage from "../features/auth/ForgotPasswordPage";
 import { RequireAdmin, RequireAuth } from "../features/auth/RequireAuth";
 import MyOffersPage from "../features/offers/MyOffersPage";
 import AdvertisePage from "../features/ads/AdvertisePage";
+import WalletPage from "../features/wallet/WalletPage";
 
 function PlaceholderScreen({ title, owner }) {
   return (
@@ -42,7 +43,7 @@ export default function AppRoutes() {
             <Route path="/reports/new" element={<NewReportPage />} />
             <Route path="/offers" element={<MyOffersPage />} />
             <Route path="/chat" element={<PlaceholderScreen title="Real-Time Chat" owner="Student C" />} />
-            <Route path="/wallet" element={<PlaceholderScreen title="Token Wallet & Ledger" owner="Student C" />} />
+            <Route path="/wallet" element={<WalletPage />} />
           </Route>
 
           {/* Admin custom claim only */}
