@@ -346,7 +346,8 @@ service cloud.firestore {
     // BID_LOCK, BID_UNLOCK, AUCTION_PAY and AUCTION_EARN; Student C adds
     // REVIEW_REWARD, BOUNTY_PAY and BOUNTY_EARN. PURCHASE needs a server.
     function ledgerEntryAllowed(entryId, e) {
-      return (e.type == 'SIGNUP_BONUS' && signupBonusOk(entryId, e));
+      return (e.type == 'SIGNUP_BONUS' && signupBonusOk(entryId, e))
+        || (e.type == 'REVIEW_REWARD' && reviewRewardOk(entryId, e));
     }
 
     // SIGNUP_BONUS: +100, only by the account itself, only while its wallet
@@ -371,6 +372,89 @@ service cloud.firestore {
         && ledgerEntryAllowed(entryId, request.resource.data);
 
       allow update, delete: if false;
+    }
+
+    // ── Student C: reviews and ratings (UC-C2) ──
+    // The buyer and the seller of a listing sold through an accepted offer may
+    // review each other once. One transaction writes three things, and each
+    // rule below checks the others with getAfter(), like the wallet does:
+    //   reviews/{listingId}_{reviewerUid}   the review itself (create-only)
+    //   users/{targetUid}                   ratingSum, ratingCount, ratingAvg, lastReviewId
+    //   wallets + transactions              the reviewer's +10 REVIEW_REWARD (optional)
+    function reviewPath(id) { return /databases/$(database)/documents/reviews/$(id); }
+
+    function validReview(r) {
+      return r.keys().hasOnly(['listingId', 'listingTitle', 'reviewerId', 'reviewerName', 'targetId', 'rating', 'text', 'createdAt'])
+        && r.keys().hasAll(['listingId', 'listingTitle', 'reviewerId', 'reviewerName', 'targetId', 'rating', 'text', 'createdAt'])
+        && r.listingId is string && r.targetId is string
+        && r.rating is int && r.rating >= 1 && r.rating <= 5
+        && r.text is string && r.text.size() <= 500
+        && r.reviewerName is string && r.reviewerName.size() >= 1 && r.reviewerName.size() <= 60
+        && r.createdAt == request.time;
+    }
+
+    // The listing was sold to a buyer, and the review goes from one side of
+    // that sale to the other. (A closed auction counts too once it records its
+    // winner in buyerId.)
+    function reviewMatchesSale(r) {
+      let l = get(listingPath(r.listingId)).data;
+      let buyer = l.get('buyerId', null);
+      return l.get('status', null) == 'sold' && buyer is string
+        && r.listingTitle == l.title
+        && ((r.reviewerId == buyer && r.targetId == l.sellerId)
+            || (r.reviewerId == l.sellerId && r.targetId == buyer));
+    }
+
+    match /reviews/{reviewId} {
+      // Reviews are public to signed-in students; they appear on listing pages.
+      allow read: if signedIn();
+
+      // Once per sale per reviewer (the ID is the uniqueness key), and only
+      // together with the rating update on the reviewed student's profile.
+      allow create: if signedIn()
+        && validReview(request.resource.data)
+        && request.resource.data.reviewerId == request.auth.uid
+        && reviewId == request.resource.data.listingId + '_' + request.auth.uid
+        && reviewMatchesSale(request.resource.data)
+        && getAfter(userPath(request.resource.data.targetId)).data.get('lastReviewId', null) == reviewId;
+
+      // Final once written. Moderation (UC-C5) will decide how admins remove one.
+      allow update, delete: if false;
+    }
+
+    // A second way to update users/{uid}, next to Student A's profile edit
+    // above: a reviewer adds exactly their new review's rating. Nothing else on
+    // the profile can change this way. ratingAvg must be the exact quotient;
+    // float() matters because int / int in rules rounds down.
+    function ratingAddedByReview(uid) {
+      let before = resource.data;
+      let after = request.resource.data;
+      let review = getAfter(reviewPath(after.lastReviewId)).data;
+      return after.lastReviewId is string
+        && !exists(reviewPath(after.lastReviewId))
+        && review.targetId == uid
+        && review.reviewerId == request.auth.uid
+        && after.ratingCount == before.ratingCount + 1
+        && after.ratingSum == before.get('ratingSum', 0) + review.rating
+        && after.ratingAvg == float(after.ratingSum) / after.ratingCount;
+    }
+
+    match /users/{uid} {
+      allow update: if signedIn() && request.auth.uid != uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['ratingSum', 'ratingCount', 'ratingAvg', 'lastReviewId'])
+        && ratingAddedByReview(uid);
+    }
+
+    // REVIEW_REWARD: +10 to the reviewer, only in the transaction that creates
+    // their review. The entry ID review_<reviewId> makes it once per review.
+    function reviewRewardOk(entryId, e) {
+      let reviewId = e.refId + '_' + e.uid;
+      return isUser(e.uid)
+        && entryId == 'review_' + reviewId
+        && e.amount == 10 && e.lockedChange == 0
+        && !exists(reviewPath(reviewId))
+        && existsAfter(reviewPath(reviewId));
     }
   }
 }
