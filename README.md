@@ -54,7 +54,7 @@ SSD_Project/
 │   ├── app/
 │   │   ├── Layout.jsx          # Sticky navbar + <Outlet/> shell (Student A)
 │   │   └── routes.jsx          # Declarative route table (Student A + B auth guards)
-│   ├── components/             # Shared UI primitives (Button, Modal, Spinner, EmptyState) (Student C)
+│   ├── components/             # Shared UI primitives: StarRating (done), Button, Modal, Spinner, EmptyState (Student C)
 │   ├── hooks/                  # useAuth (B), useWallet (C), useCountdown (B)
 │   ├── mocks/data.js           # Sprint 1 fake dataset matching exact Firestore collection fields
 │   ├── services/               # Service (Repository) layer — the ONLY browser code importing firebase/*
@@ -71,7 +71,7 @@ SSD_Project/
 │       ├── matches/            # PossibleMatchesPanel (Student B)
 │       ├── chat/               # ChatList, ConversationPanel (Student C)
 │       ├── wallet/             # WalletPage, LedgerTable, BuyTokens (Student C)
-│       ├── reviews/            # ReviewModal (Student C)
+│       ├── reviews/            # ReviewPanel, SellerReviews (Student C)
 │       ├── claims/             # ClaimModal, VerifyClaim (Student C)
 │       └── admin/              # AdminQueuePage (Student C)
 └── .env.example                # Public VITE_FIREBASE_* variable template
@@ -242,7 +242,9 @@ const { user, profile, isAdmin, loading, refreshClaims } = useAuth();
 * `photoURL`: `string | null`
 * `faculty`: `string | null`
 * `bio`: `string` (max 300)
-* `ratingAvg`, `ratingCount`: `number` (start at `0`; only server code changes them)
+* `ratingAvg`, `ratingCount`: `number` (start at `0`)
+* `ratingSum`: `number` (sum of all stars received, so the average stays exact) · `lastReviewId`: `string` (the review that last changed the rating)
+* The four rating fields change only together with a new review, in the same transaction (see Reviews); the profile owner can't edit them.
 * `createdAt`: `Timestamp`
 * No email (stays in Firebase Auth) and no `role` (the admin flag is a custom claim). The wallet is created separately by the app on first sign-in (see Wallets and ledger).
 
@@ -279,7 +281,7 @@ Tokens live in `wallets/{uid}`; every change is explained by exactly one entry i
 * `wallets/{uid}`: `balance`, `locked`: `number` (whole tokens, `0 <= locked <= balance`) · `lastEntryId`: `string` · `updatedAt`: `Timestamp`
 * Available to spend = `balance - locked`. Locked tokens are held for open bids and bounties.
 * `transactions/{entryId}`: `uid`, `type`, `amount` (change to balance), `lockedChange` (change to locked), `balanceAfter`, `lockedAfter`, `refId` (listing, report or user it is about), `createdAt`. Append-only: never updated or deleted. The owner (and admins) can read their own history.
-* `type`: `"SIGNUP_BONUS" | "PURCHASE" | "BID_LOCK" | "BID_UNLOCK" | "AUCTION_PAY" | "AUCTION_EARN" | "BOOST" | "BOUNTY_LOCK" | "BOUNTY_UNLOCK" | "BOUNTY_PAY" | "BOUNTY_EARN" | "REVIEW_REWARD"`. Only `SIGNUP_BONUS` is allowed by the rules so far; each owner adds a rule for their own types in `ledgerEntryAllowed()` in `firestore.rules`.
+* `type`: `"SIGNUP_BONUS" | "PURCHASE" | "BID_LOCK" | "BID_UNLOCK" | "AUCTION_PAY" | "AUCTION_EARN" | "BOOST" | "BOUNTY_LOCK" | "BOUNTY_UNLOCK" | "BOUNTY_PAY" | "BOUNTY_EARN" | "REVIEW_REWARD"`. Only `SIGNUP_BONUS` and `REVIEW_REWARD` are allowed by the rules so far; each owner adds a rule for their own types in `ledgerEntryAllowed()` in `firestore.rules`.
 * The wallet (100 tokens + a `SIGNUP_BONUS` entry `signup_{uid}`) is created by the app on first sign-in, so there is no trigger to wait for.
 
 Reading the balance in a component:
@@ -301,6 +303,20 @@ await runTransaction(db, async (tx) => {
   // ...your other writes...
 });
 ```
+
+### Reviews (Owner: Student C)
+After a sale, the buyer can review the seller and the seller can review the buyer, once each. Leaving a review pays the reviewer +10 tokens.
+* `reviews/{listingId}_{reviewerId}`: `listingId`, `listingTitle`, `reviewerId`, `reviewerName`, `targetId`, `rating` (whole number 1–5), `text` (max 500, may be empty), `createdAt`. The ID makes "one review per sale per person" automatic. Never updated or deleted.
+* Allowed only when the listing has `status: "sold"` and a `buyerId`, and the reviewer is that buyer (target = seller) or that seller (target = buyer). Auction winners can review once auction closing sets `buyerId` on the listing.
+* In the same transaction: the target's `users/{uid}` gets `ratingSum + rating`, `ratingCount + 1`, `ratingAvg = ratingSum / ratingCount` and `lastReviewId`, and the reviewer's wallet gets a `REVIEW_REWARD` entry `review_{reviewId}` of +10. The rules refuse any of the three on its own.
+* Signed-in users can read reviews. Newest reviews about someone: `subscribeReviewsAbout(uid, max, onData, onError)` (needs the `targetId` + `createdAt` index).
+
+```js
+import { submitReview } from "../../services/reviews";
+await submitReview({ listing, reviewer: user, reviewerName: profile.displayName, rating: 4, text: "Quick and friendly" });
+// throws reviewError("already-reviewed" | "not-a-party" | ...); show reviewErrorMessage(err) from src/lib/reviews.js
+```
+Stars for any screen: `<StarRating value={profile.ratingAvg ?? 0} />` from `src/components/StarRating.jsx`, and the text "4.3" from `formatRating(ratingAvg, ratingCount)` in `src/lib/reviews.js` (returns `null` when there are no reviews).
 
 ### Deadlines without a server
 The project stays on the free Spark plan, so there are no scheduled jobs. Anything with a deadline stores its start time and is judged by time when read: reservations end 24h after `reservedAt` (done), and auctions will end at `endsAt` (Sprint 4).

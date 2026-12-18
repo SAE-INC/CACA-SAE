@@ -9,6 +9,8 @@ import {
 import { CATEGORIES } from "../../mocks/data";
 import { useAuth } from "../../hooks/useAuth";
 import ListingActions from "../offers/ListingActions";
+import ReviewPanel from "../reviews/ReviewPanel";
+import SellerReviews from "../reviews/SellerReviews";
 import AdSlot from "../ads/AdSlot";
 import { AD_SLOTS } from "../ads/adInventory";
 
@@ -251,11 +253,9 @@ export default function ListingDetailPage() {
         <div id="student-b-action-slot" className="bg-white rounded-xl border border-slate-200 p-5">
           <ListingActions listing={listing} />
         </div>
-        <div
-          id="student-c-chat-slot"
-          className="bg-white rounded-xl border border-dashed border-slate-300 p-5 text-sm text-slate-500"
-        >
-          Student C Slot (Message Seller / Flag Listing)
+        <div id="student-c-slot" className="bg-white rounded-xl border border-slate-200 p-5 space-y-5">
+          <ReviewPanel listing={listing} />
+          <SellerReviews sellerId={listing.sellerId} sellerName={listing.sellerName} />
         </div>
         <AdSlot format="rectangle" slot={AD_SLOTS.pageFirst} />
         <AdSlot format="rectangle" slot={AD_SLOTS.pageSecond} />
